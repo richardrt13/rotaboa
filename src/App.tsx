@@ -1,0 +1,673 @@
+import { useEffect, useId, useMemo, useState } from 'react';
+import {
+  Clock,
+  LocateFixed,
+  MapPin,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RotateCcw,
+} from 'lucide-react';
+import { GlassSurfaceProvider } from '@/components/liquid-glass/glass-surface';
+import { GlassCard } from '@/components/liquid-glass/glass-card';
+import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { GlassInput } from '@/components/liquid-glass/glass-input';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { Switch } from '@/components/liquid-glass/controls/Switch';
+import { LocationField } from '@/components/LocationField';
+import { CuriositiesCard } from '@/components/CuriositiesCard';
+import { MapCanvas } from '@/components/MapCanvas';
+import { buildTripDays } from '@/lib/tripDays';
+import { useRouteStore } from '@/state/routeStore';
+import type { SugestaoLugar } from '@/types';
+
+function formatarDuracao(min: number): string {
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+export default function App() {
+  const prefId = useId();
+  const arrDateId = useId();
+  const arrTimeId = useId();
+  const depDateId = useId();
+  const depTimeId = useId();
+
+  const {
+    cidade,
+    origem,
+    dataChegada,
+    horaChegada,
+    dataPartida,
+    horaPartida,
+    retornaOrigem,
+    preferencia,
+    curiosidades,
+    curiosidadesCarregando,
+    paradaFocadaId,
+    algoritmoStatus,
+    algoritmoErro,
+    resultadoViagem,
+    diaAtivoIdx,
+    resultadoAlgoritmo,
+    faseAnimacao,
+    velocidadeAnimacao,
+    setCidade,
+    setOrigem,
+    setDataChegada,
+    setHoraChegada,
+    setDataPartida,
+    setHoraPartida,
+    setRetornaOrigem,
+    setPreferencia,
+    setParadaFocadaId,
+    setVelocidadeAnimacao,
+    selecionarDia,
+    repetirAnimacao,
+    gerarRoteiro,
+    reiniciar,
+  } = useRouteStore();
+
+  const [abaPainel, setAbaPainel] = useState<'planejar' | 'itinerario'>('planejar');
+  const [painelAberto, setPainelAberto] = useState(true);
+  const [gpsCarregando, setGpsCarregando] = useState(false);
+  const [gpsErro, setGpsErro] = useState<string | null>(null);
+  const [actionResetKey, setActionResetKey] = useState(0);
+  const [segundosPensando, setSegundosPensando] = useState(0);
+
+  const processando =
+    algoritmoStatus === 'buscando_pois' ||
+    algoritmoStatus === 'curando_ia' ||
+    algoritmoStatus === 'calculando';
+
+  const previsaoEstadia = useMemo(
+    () => buildTripDays(dataChegada, horaChegada, dataPartida, horaPartida),
+    [dataChegada, horaChegada, dataPartida, horaPartida],
+  );
+
+  useEffect(() => {
+    if (resultadoViagem && resultadoViagem.dias.length > 0) {
+      setAbaPainel('itinerario');
+    }
+  }, [resultadoViagem]);
+
+  useEffect(() => {
+    if (!processando) {
+      setSegundosPensando(0);
+      return;
+    }
+    const inicio = Date.now();
+    const timer = window.setInterval(() => {
+      setSegundosPensando(Math.floor((Date.now() - inicio) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [processando]);
+
+  const temBaseParaCalcular = Boolean((origem || cidade) && !previsaoEstadia.erro);
+
+  const onSelecionarCidade = (s: SugestaoLugar) => {
+    const [lng, lat] = s.coordenadas;
+    setCidade({ nome: s.titulo, nomeCompleto: s.nome, lat, lng });
+  };
+
+  const onSelecionarOrigem = (s: SugestaoLugar) => {
+    const [lng, lat] = s.coordenadas;
+    setOrigem({ lat, lng, nome: s.nome });
+    if (!cidade && s.cidade) {
+      setCidade({ nome: s.cidade, nomeCompleto: s.cidade, lat, lng });
+    }
+  };
+
+  const usarLocalizacaoAtual = async () => {
+    if (!navigator.geolocation) {
+      setGpsErro('Seu navegador não permite obter localização.');
+      return;
+    }
+
+    setGpsCarregando(true);
+    setGpsErro(null);
+
+    try {
+      const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 10000,
+          maximumAge: 0,
+        });
+      });
+
+      const { latitude, longitude } = pos.coords;
+      const resp = await fetch(`/api/geocode?lat=${latitude}&lng=${longitude}`);
+      if (!resp.ok) throw new Error('Falha ao converter coordenadas em endereço.');
+
+      const dados = (await resp.json()) as {
+        cidade?: string;
+        cidadeNome?: string;
+        cidadeCentro?: [number, number];
+        endereco?: string;
+      };
+
+      if (dados.cidade) {
+        const [cLng, cLat] = dados.cidadeCentro ?? [longitude, latitude];
+        setCidade({
+          nome: dados.cidade,
+          nomeCompleto: dados.cidadeNome || dados.cidade,
+          lat: cLat,
+          lng: cLng,
+        });
+      }
+
+      setOrigem({
+        lat: latitude,
+        lng: longitude,
+        nome: dados.endereco ?? `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`,
+      });
+    } catch {
+      setGpsErro('Não foi possível acessar sua localização atual.');
+    } finally {
+      setGpsCarregando(false);
+    }
+  };
+
+  const onConfirmarRota = async () => {
+    const ok = await gerarRoteiro();
+    if (!ok) {
+      throw new Error('Não foi possível concluir os roteiros.');
+    }
+  };
+
+  const onReiniciar = () => {
+    reiniciar();
+    setActionResetKey((k) => k + 1);
+    setAbaPainel('planejar');
+  };
+
+  const etapaTexto =
+    algoritmoStatus === 'buscando_pois'
+      ? 'Buscando ícones e joias locais'
+      : algoritmoStatus === 'curando_ia'
+        ? 'Montando cada dia da sua estadia'
+        : 'Traçando as ruas e horários';
+
+  const statusPillTexto = processando
+    ? etapaTexto
+    : faseAnimacao === 'executando'
+      ? `Animando dia ${resultadoAlgoritmo?.numeroDia ?? 1} no mapa`
+      : resultadoViagem
+        ? `${resultadoViagem.dias.length} ${resultadoViagem.dias.length === 1 ? 'dia planejado' : 'dias planejados'}`
+        : '';
+
+  const diasOpcoes = useMemo(
+    () =>
+      (resultadoViagem?.dias ?? []).map((d, idx) => ({
+        value: String(idx),
+        label: `Dia ${d.numeroDia}`,
+      })),
+    [resultadoViagem],
+  );
+
+  return (
+    <GlassSurfaceProvider surface="hybrid">
+      <div className="relative h-screen w-screen overflow-hidden bg-zinc-100 text-zinc-900">
+        <MapCanvas panelOpen={painelAberto} />
+
+        {/* Barra superior direita com status e controles (oculta durante geração para evitar duplicidade) */}
+        {!processando && (statusPillTexto || resultadoAlgoritmo) && (
+          <div
+            data-rb-ui="true"
+            className="pointer-events-none fixed top-4 right-4 z-20 flex flex-wrap items-center justify-end gap-2"
+          >
+            {statusPillTexto && (
+              <div className="pointer-events-auto rounded-full bg-white/82 backdrop-blur-md px-4 h-9 inline-flex items-center gap-2.5 text-xs font-medium text-zinc-800 shadow-sm ring-1 ring-black/10">
+                <span>{statusPillTexto}</span>
+              </div>
+            )}
+
+            {resultadoAlgoritmo && (
+              <div className="pointer-events-auto flex items-center gap-2">
+                {paradaFocadaId && (
+                  <GlassButton
+                    size="sm"
+                    onClick={() => setParadaFocadaId(null)}
+                    aria-label="Mostrar todos os trechos"
+                  >
+                    Restaurar
+                  </GlassButton>
+                )}
+                <GlassTabs<'1' | '2' | '4'>
+                  aria-label="Velocidade da animação"
+                  size="sm"
+                  value={String(velocidadeAnimacao) as '1' | '2' | '4'}
+                  onValueChange={(v) => setVelocidadeAnimacao(Number(v))}
+                  options={[
+                    { value: '1', label: '1x' },
+                    { value: '2', label: '2x' },
+                    { value: '4', label: '4x' },
+                  ]}
+                />
+                <GlassButton
+                  size="sm"
+                  onClick={repetirAnimacao}
+                  aria-label="Repetir animação no mapa"
+                >
+                  Repetir
+                </GlassButton>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Legenda discreta de linha sólida vs retorno tracejado quando o roteiro está pronto */}
+        {!processando && resultadoAlgoritmo && (
+          <div
+            data-rb-ui="true"
+            className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-20 hidden sm:inline-flex items-center gap-4 rounded-full bg-white/78 backdrop-blur-md px-4 h-8 text-[11px] text-zinc-700 ring-1 ring-black/8 shadow-sm"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-[2.5px] w-4 rounded-full bg-zinc-900" aria-hidden />
+              Passeio na ordem
+            </span>
+            {resultadoAlgoritmo.retornaOrigem && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0 w-4 border-t-2 border-dashed border-zinc-500" aria-hidden />
+                Retorno à base
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Cartão flutuante de curiosidades em Liquid Glass no centro superior */}
+        {processando && (
+          <CuriositiesCard
+            cidade={cidade?.nome || ''}
+            etapaTexto={etapaTexto}
+            segundos={segundosPensando}
+            curiosidades={curiosidades}
+            carregandoCuriosidades={curiosidadesCarregando}
+          />
+        )}
+
+        {/* Painel lateral adaptativo — ocultado automaticamente durante a geração */}
+        <aside
+          data-rb-ui="true"
+          className={`fixed z-30 transition-all duration-300 motion-reduce:transition-none sm:top-4 sm:left-4 sm:bottom-auto bottom-3 left-3 right-3 sm:right-auto sm:w-[396px] sm:max-h-[calc(100vh-32px)] flex flex-col pointer-events-none ${
+            painelAberto && !processando
+              ? 'translate-x-0 opacity-100'
+              : 'sm:-translate-x-[calc(100%+20px)] opacity-0 pointer-events-none hidden sm:flex'
+          }`}
+        >
+          <GlassCard
+            surface="frosted"
+            tintAmount="tinted"
+            className={`rb-panel-surface pointer-events-auto flex flex-col max-h-[72vh] sm:max-h-[calc(100vh-32px)] overflow-x-hidden rounded-[26px] p-4 text-zinc-900 ${
+              processando ? 'rb-glass-sheen' : ''
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 pb-2.5 min-w-0">
+              <h1 className="text-[19px] leading-tight font-medium tracking-tight text-zinc-900 truncate">
+                Planeje sua viagem
+              </h1>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {resultadoViagem && (
+                  <GlassButton
+                    size="sm"
+                    onClick={onReiniciar}
+                    aria-label="Limpar roteiros atuais"
+                    icon={<RotateCcw className="size-3.5" />}
+                    iconPosition="start"
+                  >
+                    Limpar
+                  </GlassButton>
+                )}
+                <GlassButton
+                  size="sm"
+                  onClick={() => setPainelAberto(false)}
+                  aria-label="Recolher painel lateral"
+                  className="hidden sm:inline-flex px-2.5"
+                >
+                  <PanelLeftClose className="size-4" />
+                </GlassButton>
+              </div>
+            </div>
+
+            <div className="pb-2.5 min-w-0">
+              <GlassTabs<'planejar' | 'itinerario'>
+                aria-label="Seções do painel"
+                size="sm"
+                className="w-full grid grid-cols-2"
+                value={abaPainel}
+                onValueChange={setAbaPainel}
+                options={[
+                  { value: 'planejar', label: 'Planejar' },
+                  { value: 'itinerario', label: 'Itinerário' },
+                ]}
+              />
+            </div>
+
+            <div className="flex-1 min-h-0 min-w-0 overflow-x-hidden overflow-y-auto rb-no-scrollbar">
+              {abaPainel === 'planejar' ? (
+                <div className="space-y-2.5 min-w-0">
+                  <LocationField
+                    label="Cidade de destino"
+                    value={cidade?.nomeCompleto ?? ''}
+                    placeholder="Ex: Curitiba, Lisboa, São Paulo"
+                    types="place"
+                    startIcon={<MapPin className="size-3.5" />}
+                    onSelect={onSelecionarCidade}
+                    onClear={() => setCidade(null)}
+                  />
+
+                  <LocationField
+                    label="Hospedagem ou ponto de partida"
+                    value={origem?.nome ?? ''}
+                    placeholder="Rua, bairro ou hotel"
+                    types="address,poi,neighborhood,locality,district,postcode,place"
+                    proximity={cidade ? { lat: cidade.lat, lng: cidade.lng } : null}
+                    onSelect={onSelecionarOrigem}
+                    onClear={() => setOrigem(null)}
+                    trailing={
+                      <GlassButton
+                        size="md"
+                        onClick={usarLocalizacaoAtual}
+                        disabled={gpsCarregando}
+                        aria-label="Usar localização atual"
+                        title="Usar localização atual"
+                        className="px-3 shrink-0"
+                      >
+                        <LocateFixed className="size-4" />
+                      </GlassButton>
+                    }
+                  />
+
+                  {gpsErro && <p className="text-[11px] text-zinc-700">{gpsErro}</p>}
+
+                  {/* Chegada e partida com horários */}
+                  <div className="grid grid-cols-[1.35fr_0.9fr] gap-2 min-w-0">
+                    <div className="space-y-1 min-w-0">
+                      <label htmlFor={arrDateId} className="block text-xs font-medium text-zinc-700">
+                        Data de chegada
+                      </label>
+                      <input
+                        id={arrDateId}
+                        type="date"
+                        value={dataChegada}
+                        onChange={(e) => setDataChegada(e.target.value)}
+                        className="rb-field-pill"
+                      />
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <label htmlFor={arrTimeId} className="block text-xs font-medium text-zinc-700">
+                        Hora
+                      </label>
+                      <input
+                        id={arrTimeId}
+                        type="time"
+                        value={horaChegada}
+                        onChange={(e) => setHoraChegada(e.target.value)}
+                        className="rb-field-pill"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-[1.35fr_0.9fr] gap-2 min-w-0">
+                    <div className="space-y-1 min-w-0">
+                      <label htmlFor={depDateId} className="block text-xs font-medium text-zinc-700">
+                        Data de partida
+                      </label>
+                      <input
+                        id={depDateId}
+                        type="date"
+                        value={dataPartida}
+                        onChange={(e) => setDataPartida(e.target.value)}
+                        min={dataChegada}
+                        className="rb-field-pill"
+                      />
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <label htmlFor={depTimeId} className="block text-xs font-medium text-zinc-700">
+                        Hora
+                      </label>
+                      <input
+                        id={depTimeId}
+                        type="time"
+                        value={horaPartida}
+                        onChange={(e) => setHoraPartida(e.target.value)}
+                        className="rb-field-pill"
+                      />
+                    </div>
+                  </div>
+
+                  {previsaoEstadia.erro ? (
+                    <p className="text-[11px] text-zinc-800">{previsaoEstadia.erro}</p>
+                  ) : (
+                    <p className="text-[11px] text-zinc-600">
+                      {previsaoEstadia.dias.length}{' '}
+                      {previsaoEstadia.dias.length === 1 ? 'dia de roteiro' : 'dias de roteiro'}
+                      {previsaoEstadia.dias.length >= 3
+                        ? ', combinando ícones e joias menos óbvias.'
+                        : ', focado nos principais ícones da cidade.'}
+                    </p>
+                  )}
+
+                  <div className="space-y-1 min-w-0">
+                    <label htmlFor={prefId} className="block text-xs font-medium text-zinc-700">
+                      Preferências opcionais
+                    </label>
+                    <GlassInput
+                      id={prefId}
+                      size="md"
+                      value={preferencia}
+                      onValueChange={(next) => setPreferencia(next ?? '')}
+                      placeholder="Ex: arquitetura, cafés, ritmo leve"
+                      clearable
+                      clearLabel="Limpar"
+                      className="w-full min-w-0"
+                    />
+                  </div>
+
+                  <div className="pt-0.5">
+                    <Switch
+                      theme="light"
+                      checked={retornaOrigem}
+                      onChange={setRetornaOrigem}
+                      label="Retornar à hospedagem ao fim do dia"
+                      size="sm"
+                      color="#18181b"
+                    />
+                  </div>
+
+                  <div className="pt-1 space-y-1.5">
+                    <GlassActionButton
+                      material="tinted"
+                      size="lg"
+                      resetKey={actionResetKey}
+                      resetAfter={1800}
+                      pendingLabel="Criando seus dias"
+                      successLabel="Pronto"
+                      errorLabel="Tente novamente agora"
+                      onAction={onConfirmarRota}
+                      disabled={!temBaseParaCalcular || processando}
+                      className="w-full justify-between bg-zinc-900 text-zinc-50 font-medium"
+                    >
+                      Criar meu roteiro
+                    </GlassActionButton>
+                    {!temBaseParaCalcular && (
+                      <p className="text-[11px] text-zinc-700">
+                        {previsaoEstadia.erro ??
+                          'Informe uma cidade ou use sua localização atual para habilitar.'}
+                      </p>
+                    )}
+                  </div>
+
+                  {algoritmoErro && (
+                    <div className="pt-1.5 text-xs text-zinc-800 border-t border-zinc-900/10">
+                      {algoritmoErro}
+                    </div>
+                  )}
+                </div>
+              ) : resultadoViagem && resultadoAlgoritmo ? (
+                <div className="space-y-3 min-w-0">
+                  <div className="pb-2 border-b border-zinc-900/10 space-y-0.5">
+                    <h2 className="text-[15px] font-medium leading-snug text-zinc-900">
+                      {resultadoViagem.tituloViagem}
+                    </h2>
+                    {resultadoViagem.resumoViagem && (
+                      <p className="text-[11px] leading-relaxed text-zinc-600">
+                        {resultadoViagem.resumoViagem}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Seletor de dias */}
+                  {diasOpcoes.length > 1 && (
+                    <div className="overflow-x-auto rb-no-scrollbar -mx-1 px-1">
+                      <GlassTabs<string>
+                        aria-label="Selecionar dia da estadia"
+                        size="sm"
+                        value={String(diaAtivoIdx)}
+                        onValueChange={(v) => selecionarDia(Number(v))}
+                        options={diasOpcoes}
+                        className="w-max min-w-full"
+                      />
+                    </div>
+                  )}
+
+                  {/* Resumo do dia ativo */}
+                  <div className="space-y-1 pb-2 border-b border-zinc-900/10">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[13px] font-medium text-zinc-900">
+                        {resultadoAlgoritmo.titulo}
+                      </span>
+                      <span className="text-[10px] text-zinc-500 shrink-0">
+                        {resultadoAlgoritmo.rotuloDia}
+                      </span>
+                    </div>
+                    {resultadoAlgoritmo.resumo && (
+                      <p className="text-[11px] leading-snug text-zinc-600">
+                        {resultadoAlgoritmo.resumo}
+                      </p>
+                    )}
+                    <div className="grid grid-cols-3 gap-2 pt-2">
+                      <div>
+                        <div className="text-[10px] text-zinc-500">Janela</div>
+                        <div className="text-[12px] font-medium text-zinc-900">
+                          {resultadoAlgoritmo.horaInicio}–{resultadoAlgoritmo.horaFim}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-zinc-500">Duração</div>
+                        <div className="text-[12px] font-medium text-zinc-900">
+                          {formatarDuracao(resultadoAlgoritmo.tempoTotalMin)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-zinc-500">Distância</div>
+                        <div className="text-[12px] font-medium text-zinc-900">
+                          {(resultadoAlgoritmo.distanciaTotalM / 1000).toFixed(1)} km
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Lista clicável de paradas do dia */}
+                  <ol className="divide-y divide-zinc-900/8">
+                    {resultadoAlgoritmo.paradasComHorario.map((parada) => {
+                      const ativa = parada.poiId === paradaFocadaId;
+                      return (
+                        <li key={parada.poiId}>
+                          <button
+                            type="button"
+                            onClick={() => setParadaFocadaId(parada.poiId)}
+                            className={`w-full text-left py-2 px-1.5 rounded-xl flex items-start gap-2.5 transition-colors ${
+                              ativa ? 'bg-zinc-900/8' : 'hover:bg-zinc-900/5'
+                            }`}
+                          >
+                            <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-[10px] font-medium text-zinc-50">
+                              {parada.ordem}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-[13px] font-medium text-zinc-900 truncate">
+                                  {parada.nome}
+                                </span>
+                                <span className="text-[10px] text-zinc-500 shrink-0">
+                                  {parada.tempoDeslocamentoMin} min
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-zinc-600 mt-0.5">
+                                {parada.isHiddenGem
+                                  ? 'Joia escondida — '
+                                  : parada.papel
+                                    ? `${parada.papel} — `
+                                    : ''}
+                                {parada.categoria}
+                              </div>
+                              {parada.motivo && (
+                                <p className="text-[11px] leading-snug text-zinc-700 mt-0.5">
+                                  {parada.motivo}
+                                </p>
+                              )}
+                              <div className="inline-flex items-center gap-1 text-[10px] text-zinc-600 mt-1">
+                                <Clock className="size-3 text-zinc-500" />
+                                <span>
+                                  {parada.chegadaFormatada} até {parada.saidaFormatada} (
+                                  {parada.tempoVisitaMin} min)
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ol>
+
+                  {resultadoAlgoritmo.retornaOrigem && resultadoAlgoritmo.tempoRetornoMin > 0 && (
+                    <div className="pt-2 border-t border-zinc-900/10 text-[11px] text-zinc-600">
+                      Retorno à base em cerca de {resultadoAlgoritmo.tempoRetornoMin} min (
+                      {(resultadoAlgoritmo.distanciaRetornoM / 1000).toFixed(1)} km).
+                    </div>
+                  )}
+
+                  <div className="pt-0.5 text-[10px] text-zinc-500">
+                    {resultadoViagem.curadoPorIA
+                      ? `Curadoria via ${resultadoViagem.modeloIA ?? 'gemini-helium'}`
+                      : 'Curadoria heurística local'}
+                    , dados de OpenStreetMap e{' '}
+                    {resultadoAlgoritmo.fonteTrajeto === 'mapbox_directions'
+                      ? 'Mapbox Directions'
+                      : 'estimativa linear'}.
+                  </div>
+                </div>
+              ) : (
+                <div className="py-5 text-center space-y-1.5">
+                  <p className="text-sm font-medium text-zinc-800">
+                    Nenhum roteiro calculado ainda
+                  </p>
+                  <p className="text-xs text-zinc-500">
+                    Informe cidade, datas e horários de chegada e partida na aba Planejar.
+                  </p>
+                </div>
+              )}
+            </div>
+          </GlassCard>
+        </aside>
+
+        {!painelAberto && !processando && (
+          <div data-rb-ui="true" className="fixed top-4 left-4 z-30 hidden sm:block">
+            <GlassButton
+              size="md"
+              onClick={() => setPainelAberto(true)}
+              icon={<PanelLeftOpen className="size-4" />}
+              iconPosition="start"
+              aria-label="Expandir painel lateral"
+            >
+              Expandir
+            </GlassButton>
+          </div>
+        )}
+      </div>
+    </GlassSurfaceProvider>
+  );
+}

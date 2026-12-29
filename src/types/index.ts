@@ -1,0 +1,153 @@
+export type MeioLocomocao = 'carro' | 'pe' | 'bicicleta' | 'transporte_publico';
+export type AlgoritmoStatus =
+  | 'ocioso'
+  | 'buscando_pois'
+  | 'curando_ia'
+  | 'calculando'
+  | 'concluido'
+  | 'erro';
+export type FaseAnimacao = 'parado' | 'executando' | 'concluido';
+
+export interface Coordenadas {
+  lat: number;
+  lng: number;
+}
+
+export interface CidadeSelecionada {
+  nome: string;
+  nomeCompleto: string;
+  lat: number;
+  lng: number;
+}
+
+export interface OrigemSelecionada {
+  lat: number;
+  lng: number;
+  nome: string;
+}
+
+export interface CuriosidadeCidade {
+  titulo: string;
+  texto: string;
+}
+
+export interface DiaPlanejado {
+  numero: number;
+  data: string; // YYYY-MM-DD
+  rotulo: string; // ex: "Qui, 31 dez"
+  tipoDia: 'unico' | 'chegada' | 'cheio' | 'partida';
+  horaInicio: string; // HH:MM
+  horaFim: string; // HH:MM
+  orcamentoMin: number;
+}
+
+export interface POI {
+  id: string;
+  nome: string;
+  categoria: string;
+  subtipo: string;
+  grupo?: 'atracao' | 'gastronomia';
+  lat: number;
+  lng: number;
+  endereco: string;
+  tempoVisitaMin: number;
+  abre?: string;
+  fecha?: string;
+  fonte?: 'osm' | 'mapbox';
+  destaque?: number;
+  potencialJoia?: boolean;
+  papel?: string;
+  motivo?: string;
+  isHiddenGem?: boolean;
+}
+
+export interface PassoAnimacao {
+  id: number;
+  tipo: 'explorando' | 'selecionado' | 'otimizando' | 'concluido';
+  de: string;
+  para: string;
+  distanciaM: number;
+  tempoMin: number;
+  ordem?: number;
+}
+
+export interface ParadaComHorario {
+  poiId: string;
+  nome: string;
+  categoria: string;
+  grupo?: 'atracao' | 'gastronomia';
+  endereco: string;
+  lat: number;
+  lng: number;
+  ordem: number;
+  chegadaMin: number;
+  saidaMin: number;
+  chegadaFormatada: string;
+  saidaFormatada: string;
+  tempoVisitaMin: number;
+  tempoDeslocamentoMin: number;
+  distanciaTrechoM: number;
+  abre?: string;
+  fecha?: string;
+  papel?: string;
+  motivo?: string;
+  isHiddenGem?: boolean;
+}
+
+export interface TrechoRota {
+  indice: number;
+  de: string;
+  para: string;
+  isRetorno: boolean;
+  coordinates: Array<[number, number]>;
+}
+
+export interface ResultadoRota {
+  id: string;
+  numeroDia: number;
+  data: string;
+  rotuloDia: string;
+  tipoDia: 'unico' | 'chegada' | 'cheio' | 'partida';
+  horaInicio: string;
+  horaFim: string;
+  titulo: string;
+  resumo: string;
+  curadoPorIA: boolean;
+  modeloIA?: string;
+  paradasOrdenadas: string[];
+  tempoTotalMin: number;
+  tempoDeslocamentoTotalMin: number;
+  tempoVisitaTotalMin: number;
+  distanciaTotalM: number;
+  tempoRetornoMin: number;
+  distanciaRetornoM: number;
+  retornaOrigem: boolean;
+  passos: PassoAnimacao[];
+  polyline: Coordenadas[];
+  rotaViaria: Array<[number, number]> | null;
+  trechos?: TrechoRota[];
+  paradasComHorario: ParadaComHorario[];
+  fontePois: 'osm' | 'mapbox';
+  fonteTrajeto: 'mapbox_directions' | 'estimativa_linear';
+}
+
+export interface ResultadoViagem {
+  id: string;
+  tituloViagem: string;
+  resumoViagem: string;
+  curadoPorIA: boolean;
+  modeloIA?: string;
+  fontePois: 'osm' | 'mapbox';
+  dias: ResultadoRota[];
+}
+
+export interface SugestaoLugar {
+  id: string;
+  titulo: string;
+  nome: string;
+  contexto: string;
+  cidade: string;
+  coordenadas: [number, number];
+  tipo: string;
+  tipoRaw: string;
+}

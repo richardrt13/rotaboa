@@ -1,0 +1,507 @@
+interface VercelLikeReq {
+  query: Record<string, string | string[] | undefined>;
+}
+
+interface VercelLikeRes {
+  status: (code: number) => VercelLikeRes;
+  json: (body: unknown) => unknown;
+}
+
+function getParam(req: VercelLikeReq, key: string): string | undefined {
+  const val = req.query?.[key];
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) return val[0];
+  return undefined;
+}
+
+interface OverpassElement {
+  type: 'node' | 'way' | 'relation';
+  id: number;
+  lat?: number;
+  lon?: number;
+  center?: { lat: number; lon: number };
+  tags?: Record<string, string>;
+}
+
+interface PoiResult {
+  id: string;
+  nome: string;
+  categoria: string;
+  subtipo: string;
+  grupo: 'atracao' | 'gastronomia';
+  lat: number;
+  lng: number;
+  endereco: string;
+  tempoVisitaMin: number;
+  abre?: string;
+  fecha?: string;
+  fonte: 'osm' | 'mapbox';
+  destaque: number;
+  potencialJoia?: boolean;
+  iconePrincipal?: boolean;
+}
+
+interface IconicSeed {
+  nome: string;
+  categoria: string;
+  grupo: 'atracao' | 'gastronomia';
+  tempoVisitaMin: number;
+}
+
+const OVERPASS_ENDPOINTS = [
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+];
+
+const FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+
+const ICONIC_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    locais: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          nome: { type: 'STRING' },
+          categoria: { type: 'STRING' },
+          grupo: { type: 'STRING' },
+          tempoVisitaMin: { type: 'INTEGER' },
+        },
+        required: ['nome', 'categoria', 'grupo', 'tempoVisitaMin'],
+      },
+    },
+  },
+  required: ['locais'],
+};
+
+const NOISE_NAME_RE =
+  /\b(secretaria|minist[eé]rio|prefeitura|tribunal|business center|edif[ií]cio comercial|condom[ií]nio|estacionamento|hospital|cl[ií]nica|farm[aá]cia|supermercado|lot[eé]rica|cart[oó]rio|banco\b|ag[eê]ncia|f[oó]rum|delegacia|ghost bike|subway|mcdonald|burger king|habib's|starbucks|tim hortons)\b/i;
+
+function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const toRad = (x: number) => (x * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function normalizeName(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function parseSimpleHours(raw: string | undefined): { abre?: string; fecha?: string } {
+  if (!raw) return {};
+  if (raw.trim() === '24/7') return { abre: '00:00', fecha: '23:59' };
+  const match = raw.match(/(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/);
+  if (!match) return {};
+  const pad = (t: string) => {
+    const [h, m] = t.split(':');
+    return `${h.padStart(2, '0')}:${m}`;
+  };
+  const abre = pad(match[1]);
+  const fecha = pad(match[2]);
+  if (fecha <= abre) return {};
+  return { abre, fecha };
+}
+
+function categorize(tags: Record<string, string>): {
+  categoria: string;
+  subtipo: string;
+  grupo: 'atracao' | 'gastronomia';
+  tempoVisitaMin: number;
+} {
+  const amenity = tags.amenity ?? '';
+  if (['restaurant', 'cafe', 'bakery', 'bar', 'pub', 'ice_cream'].includes(amenity)) {
+    switch (amenity) {
+      case 'restaurant':
+        return {
+          categoria: 'Restaurante',
+          subtipo: tags.cuisine?.split(';')[0] || 'restaurante',
+          grupo: 'gastronomia',
+          tempoVisitaMin: 60,
+        };
+      case 'cafe':
+        return { categoria: 'Café', subtipo: 'cafe', grupo: 'gastronomia', tempoVisitaMin: 30 };
+      case 'bakery':
+        return { categoria: 'Padaria', subtipo: 'padaria', grupo: 'gastronomia', tempoVisitaMin: 25 };
+      case 'bar':
+      case 'pub':
+        return { categoria: 'Bar', subtipo: amenity, grupo: 'gastronomia', tempoVisitaMin: 50 };
+      case 'ice_cream':
+        return { categoria: 'Sorveteria', subtipo: 'sorveteria', grupo: 'gastronomia', tempoVisitaMin: 20 };
+    }
+  }
+
+  if (amenity === 'marketplace') {
+    return { categoria: 'Mercado', subtipo: 'mercado', grupo: 'atracao', tempoVisitaMin: 50 };
+  }
+
+  const tourism = tags.tourism ?? '';
+  const historic = tags.historic ?? '';
+  if (tourism === 'museum') return { categoria: 'Museu', subtipo: 'museu', grupo: 'atracao', tempoVisitaMin: 65 };
+  if (tourism === 'gallery') return { categoria: 'Galeria', subtipo: 'galeria', grupo: 'atracao', tempoVisitaMin: 45 };
+  if (tourism === 'viewpoint') return { categoria: 'Mirante', subtipo: 'mirante', grupo: 'atracao', tempoVisitaMin: 30 };
+  if (tourism === 'aquarium' || tourism === 'zoo') {
+    return { categoria: tourism === 'zoo' ? 'Zoológico' : 'Aquário', subtipo: tourism, grupo: 'atracao', tempoVisitaMin: 75 };
+  }
+  if (tags.leisure === 'park') return { categoria: 'Parque', subtipo: 'parque', grupo: 'atracao', tempoVisitaMin: 50 };
+  if (tourism === 'attraction') return { categoria: 'Atração', subtipo: 'atracao', grupo: 'atracao', tempoVisitaMin: 45 };
+  if (historic === 'monument' || historic === 'memorial') {
+    return { categoria: 'Monumento', subtipo: historic, grupo: 'atracao', tempoVisitaMin: 25 };
+  }
+  if (historic === 'castle' || historic === 'ruins' || historic === 'fort') {
+    return { categoria: 'Patrimônio', subtipo: historic, grupo: 'atracao', tempoVisitaMin: 50 };
+  }
+  return { categoria: 'Ponto turístico', subtipo: 'turismo', grupo: 'atracao', tempoVisitaMin: 35 };
+}
+
+function buildAddress(tags: Record<string, string>): string {
+  const street = tags['addr:street'];
+  const number = tags['addr:housenumber'];
+  const suburb = tags['addr:suburb'] || tags['addr:neighbourhood'];
+  if (street && number) return `${street}, ${number}`;
+  if (street) return street;
+  if (suburb) return suburb;
+  return '';
+}
+
+function buildOverpassQuery(lat: number, lng: number, radiusM: number, limit: number): string {
+  const foodRadius = Math.min(8500, Math.round(radiusM * 0.78));
+  return `
+    [out:json][timeout:14];
+    (
+      nwr["tourism"~"^(attraction|museum|viewpoint|gallery|aquarium|zoo)$"]["name"](around:${radiusM},${lat},${lng});
+      nwr["historic"~"^(monument|memorial|castle|ruins|fort)$"]["name"](around:${radiusM},${lat},${lng});
+      nwr["amenity"="marketplace"]["name"](around:${radiusM},${lat},${lng});
+      nwr["leisure"="park"]["wikipedia"](around:${radiusM},${lat},${lng});
+      nwr["amenity"~"^(restaurant|cafe|bakery|bar|pub|ice_cream)$"]["name"](around:${foodRadius},${lat},${lng});
+    );
+    out center ${limit};
+  `.trim();
+}
+
+async function fetchOverpass(query: string): Promise<OverpassElement[]> {
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 13000);
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          Accept: 'application/json',
+          'User-Agent': 'RotaBoa/1.0 (+https://rotaboa.app)',
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!response.ok) continue;
+      const data = (await response.json()) as { elements?: OverpassElement[] };
+      if (Array.isArray(data.elements) && data.elements.length > 0) {
+        return data.elements;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return [];
+}
+
+async function fetchIconicSeeds(cidade: string, dias: number): Promise<IconicSeed[]> {
+  const key = process.env.VITE_GOOGLE_GEMINI || process.env.GEMINI_API_KEY;
+  if (!key || !cidade) return [];
+
+  const targetCount = dias >= 6 ? 18 : dias >= 3 ? 14 : 10;
+  const prompt = `Liste os ${targetCount} pontos turísticos e experiências mais icônicos e imperdíveis de ${cidade} (incluindo torres, ilhas, mercados famosos, museus principais, bairros históricos, parques icônicos e 2 a 4 clássicos gastronômicos da cidade).
+Use o nome oficial local como aparece nos mapas (ex: "CN Tower", "Toronto Islands", "St. Lawrence Market").
+Para cada item informe:
+- "nome": nome oficial local
+- "categoria": ex: Torre, Ilha, Museu, Mercado, Parque, Bairro histórico, Restaurante, Café
+- "grupo": exatamente "atracao" ou "gastronomia"
+- "tempoVisitaMin": duração realista (25 a 120)`;
+
+  for (const model of FAST_MODELS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.3,
+            responseMimeType: 'application/json',
+            responseSchema: ICONIC_SCHEMA,
+          },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      const data = (await resp.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+      };
+      const parts = data.candidates?.[0]?.content?.parts ?? [];
+      const rawText = [...parts].reverse().find((p) => !p.thought && typeof p.text === 'string')?.text;
+      if (!rawText) continue;
+      const parsed = JSON.parse(rawText) as { locais?: IconicSeed[] };
+      const list = (parsed.locais ?? []).filter((l) => l?.nome && l.nome.trim().length >= 2);
+      if (list.length > 0) return list.slice(0, targetCount);
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  return [];
+}
+
+async function geocodeNominatim(
+  seed: IconicSeed,
+  cidade: string,
+  centerLat: number,
+  centerLng: number,
+): Promise<PoiResult | null> {
+  const latDelta = 0.25; // ~28km
+  const lngDelta = 0.32;
+  const viewbox = [
+    (centerLng - lngDelta).toFixed(4),
+    (centerLat + latDelta).toFixed(4),
+    (centerLng + lngDelta).toFixed(4),
+    (centerLat - latDelta).toFixed(4),
+  ].join(',');
+
+  const params = new URLSearchParams({
+    q: `${seed.nome}, ${cidade}`,
+    format: 'jsonv2',
+    limit: '1',
+    viewbox,
+    bounded: '1',
+  });
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+      headers: {
+        'User-Agent': 'RotaBoa/1.0 (+https://rotaboa.app)',
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const arr = (await resp.json()) as Array<{
+      place_id: number;
+      lat: string;
+      lon: string;
+      display_name?: string;
+      type?: string;
+    }>;
+    const item = arr?.[0];
+    if (!item) return null;
+    const lat = Number(item.lat);
+    const lng = Number(item.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
+
+    const addrParts = (item.display_name ?? '').split(',').map((s) => s.trim()).slice(1, 3).join(', ');
+    const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
+
+    return {
+      id: `icon-${item.place_id}`,
+      nome: seed.nome.trim(),
+      categoria: seed.categoria.trim() || (grupo === 'gastronomia' ? 'Restaurante' : 'Atração'),
+      subtipo: item.type || 'icone',
+      grupo,
+      lat,
+      lng,
+      endereco: addrParts,
+      tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
+      fonte: 'osm',
+      destaque: 25,
+      potencialJoia: false,
+      iconePrincipal: true,
+    };
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+async function resolveIconicPois(
+  cidade: string,
+  centerLat: number,
+  centerLng: number,
+  dias: number,
+): Promise<PoiResult[]> {
+  const seeds = await fetchIconicSeeds(cidade, dias);
+  if (seeds.length === 0) return [];
+
+  // Pequenos lotes paralelos para ser rápido sem sobrecarregar o Nominatim
+  const results: PoiResult[] = [];
+  const batchSize = 3;
+  for (let i = 0; i < seeds.length; i += batchSize) {
+    const batch = seeds.slice(i, i + batchSize);
+    const settled = await Promise.all(
+      batch.map((seed) => geocodeNominatim(seed, cidade, centerLat, centerLng)),
+    );
+    for (const r of settled) {
+      if (r) results.push(r);
+    }
+    if (i + batchSize < seeds.length) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+  return results;
+}
+
+function scorePoi(p: PoiResult, originLat: number, originLng: number): number {
+  const distKm = haversineM(originLat, originLng, p.lat, p.lng) / 1000;
+  return p.destaque - distKm * 0.25;
+}
+
+export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
+  const latStr = getParam(req, 'lat');
+  const lngStr = getParam(req, 'lng');
+  const cidade = getParam(req, 'cidade')?.trim() ?? '';
+  const diasParam = Math.min(30, Math.max(1, Math.round(Number(getParam(req, 'dias') || 1))));
+  const radiusParam = Number(getParam(req, 'radius') || 10000);
+  const radiusM = Math.min(14000, Math.max(4000, Number.isFinite(radiusParam) ? radiusParam : 10000));
+
+  const lat = Number(latStr);
+  const lng = Number(lngStr);
+
+  if (!latStr || !lngStr || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return res.status(400).json({ error: 'Parâmetros lat e lng são obrigatórios' });
+  }
+
+  try {
+    const outLimit = diasParam >= 8 ? 420 : diasParam >= 4 ? 320 : 240;
+
+    // Roda em paralelo: âncoras icônicas (Gemini + Nominatim) + pool amplo Overpass (gastronomia e joias)
+    const [icones, elements] = await Promise.all([
+      cidade ? resolveIconicPois(cidade, lat, lng, diasParam) : Promise.resolve([]),
+      fetchOverpass(buildOverpassQuery(lat, lng, radiusM, outLimit)),
+    ]);
+
+    const seenNames = new Set<string>();
+    const mergedIcones: PoiResult[] = [];
+
+    for (const ic of icones) {
+      const norm = normalizeName(ic.nome);
+      if (!norm || seenNames.has(norm)) continue;
+      seenNames.add(norm);
+      mergedIcones.push(ic);
+    }
+
+    const atracoesOsm: PoiResult[] = [];
+    const gastronomiaOsm: PoiResult[] = [];
+
+    for (const el of elements) {
+      const tags = el.tags ?? {};
+      const nome = tags.name?.trim();
+      if (!nome || nome.length < 2) continue;
+      if (tags.memorial === 'ghost_bike' || tags.memorial === 'bench') continue;
+      if (NOISE_NAME_RE.test(nome)) continue;
+      if (tags.office || tags.government) continue;
+
+      const elLat = el.lat ?? el.center?.lat;
+      const elLng = el.lon ?? el.center?.lon;
+      if (typeof elLat !== 'number' || typeof elLng !== 'number') continue;
+
+      const norm = normalizeName(nome);
+      if (seenNames.has(norm)) continue;
+      // Evita duplicata com ícone muito próximo
+      const dupNearby = mergedIcones.some(
+        (ic) => haversineM(ic.lat, ic.lng, elLat, elLng) < 85 && (norm.includes(normalizeName(ic.nome)) || normalizeName(ic.nome).includes(norm)),
+      );
+      if (dupNearby) continue;
+      seenNames.add(norm);
+
+      const cat = categorize(tags);
+      const { abre, fecha } = parseSimpleHours(tags.opening_hours);
+      const temWiki = Boolean(tags.wikipedia || tags.wikidata);
+      const destaque =
+        (tags.wikipedia ? 6 : 0) +
+        (tags.wikidata ? 5 : 0) +
+        (tags.website ? 2 : 0) +
+        (tags.opening_hours ? 2 : 0) +
+        (tags.cuisine ? 1 : 0) +
+        (tags.tourism === 'museum' || tags.leisure === 'park' || tags.tourism === 'viewpoint' || tags.amenity === 'marketplace' ? 2 : 0);
+
+      const potencialJoia =
+        !temWiki &&
+        (Boolean(tags.website) ||
+          Boolean(tags.opening_hours) ||
+          tags.tourism === 'gallery' ||
+          tags.tourism === 'viewpoint' ||
+          tags.amenity === 'cafe' ||
+          tags.amenity === 'bakery');
+
+      const poi: PoiResult = {
+        id: `${el.type}-${el.id}`,
+        nome,
+        categoria: cat.categoria,
+        subtipo: cat.subtipo,
+        grupo: cat.grupo,
+        lat: elLat,
+        lng: elLng,
+        endereco: buildAddress(tags),
+        tempoVisitaMin: cat.tempoVisitaMin,
+        abre,
+        fecha,
+        fonte: 'osm',
+        destaque,
+        potencialJoia,
+      };
+
+      if (cat.grupo === 'gastronomia') gastronomiaOsm.push(poi);
+      else atracoesOsm.push(poi);
+    }
+
+    atracoesOsm.sort((a, b) => scorePoi(b, lat, lng) - scorePoi(a, lat, lng));
+    gastronomiaOsm.sort((a, b) => scorePoi(b, lat, lng) - scorePoi(a, lat, lng));
+
+    const maxAtrOsm = diasParam >= 8 ? 30 : diasParam >= 4 ? 22 : 14;
+    const maxGasOsm = diasParam >= 8 ? 26 : diasParam >= 4 ? 18 : 12;
+
+    const joiasAtr =
+      diasParam >= 3
+        ? atracoesOsm.filter((p) => p.potencialJoia).slice(0, diasParam >= 8 ? 10 : 6)
+        : [];
+    const iconesOsmAtr = atracoesOsm
+      .filter((p) => !joiasAtr.some((j) => j.id === p.id))
+      .slice(0, Math.max(4, maxAtrOsm - joiasAtr.length));
+
+    const joiasGas =
+      diasParam >= 3
+        ? gastronomiaOsm.filter((p) => p.potencialJoia).slice(0, diasParam >= 8 ? 6 : 4)
+        : [];
+    const topGas = gastronomiaOsm
+      .filter((p) => !joiasGas.some((j) => j.id === p.id))
+      .slice(0, Math.max(4, maxGasOsm - joiasGas.length));
+
+    const pois = [...mergedIcones, ...iconesOsmAtr, ...joiasAtr, ...topGas, ...joiasGas].slice(0, 76);
+
+    return res.status(200).json({
+      pois,
+      fonte: 'osm',
+      iconesEncontrados: mergedIcones.length,
+      totalEncontrado: mergedIcones.length + atracoesOsm.length + gastronomiaOsm.length,
+    });
+  } catch {
+    return res.status(500).json({ error: 'Falha ao buscar pontos de interesse' });
+  }
+}
