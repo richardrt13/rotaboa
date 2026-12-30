@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import { buildTripDays, defaultTripDates } from '@/lib/tripDays';
 import { otimizarDia, redistribuirParadasPorProximidade } from '@/lib/otimizarDia';
 import { evalOpeningHoursForDay } from '@/lib/openingHours';
+import { restoreRouteSnapshot } from '@/lib/routePersistence';
 import type {
   AlgoritmoStatus,
   CidadeSelecionada,
@@ -676,6 +677,19 @@ export const useRouteStore = create<RouteState>()(
     }),
     {
       name: 'rotaboa-route-storage-v5',
+      merge: (persistedState, currentState) => {
+        const persisted = persistedState as Partial<RouteState> | undefined;
+        const restored = restoreRouteSnapshot(persisted);
+        return {
+          ...currentState,
+          ...persisted,
+          ...restored,
+          algoritmoStatus: restored.resultadoViagem ? 'concluido' : 'ocioso',
+          algoritmoErro: null,
+          curiosidadesCarregando: false,
+          faseAnimacao: restored.resultadoViagem ? 'concluido' : 'parado',
+        };
+      },
       partialize: (state) => ({
         cidade: state.cidade,
         origem: state.origem,
@@ -685,6 +699,9 @@ export const useRouteStore = create<RouteState>()(
         horaPartida: state.horaPartida,
         retornaOrigem: state.retornaOrigem,
         preferencia: state.preferencia,
+        resultadoViagem: state.resultadoViagem,
+        diaAtivoIdx: state.diaAtivoIdx,
+        pois: state.pois,
       }),
     },
   ),
