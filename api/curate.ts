@@ -26,6 +26,8 @@ interface CandidatePOI {
   abre?: string;
   fecha?: string;
   openingHoursRaw?: string;
+  pais?: string;
+  estado?: string;
   destaque?: number;
   potencialJoia?: boolean;
   iconePrincipal?: boolean;
@@ -58,6 +60,7 @@ interface CuratedStop {
   papel: string;
   motivo: string;
   isHiddenGem?: boolean;
+  refeicao: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
 }
 
 interface CuratedDay {
@@ -102,8 +105,9 @@ const RESPONSE_SCHEMA = {
                 papel: { type: 'STRING' },
                 motivo: { type: 'STRING' },
                 isHiddenGem: { type: 'BOOLEAN' },
+                refeicao: { type: 'STRING', enum: ['almoco', 'jantar', 'cafe', 'nenhuma'] },
               },
-              required: ['poiId', 'tempoVisitaMin', 'papel', 'motivo', 'isHiddenGem'],
+              required: ['poiId', 'tempoVisitaMin', 'papel', 'motivo', 'isHiddenGem', 'refeicao'],
             },
           },
         },
@@ -151,15 +155,15 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const evitarSet = new Set(body.idsEvitar ?? []);
 
   // Avalia abertura/fechamento por dia do roteiro usando opening_hours do OSM.
-  const horariosPorDia = new Map<string, { abre: string; fecha: string }[]>();
+  const horariosPorDia = new Map<string, Array<{ intervalos: Array<{ abre: string; fecha: string }>; estado: string; feriado: boolean } | null>>();
   for (const dia of body.dias) {
-    const lista: { abre: string; fecha: string }[] = [];
+    const lista: Array<{ intervalos: Array<{ abre: string; fecha: string }>; estado: string; feriado: boolean } | null> = [];
     for (const p of body.pois.slice(0, 80)) {
       const avaliado =
         p.openingHoursRaw
-          ? evalOpeningHoursForDay(p.openingHoursRaw, dia.data)
-          : (p.abre && p.fecha ? { abre: p.abre, fecha: p.fecha } : null);
-      lista.push(avaliado ?? { abre: '', fecha: '' });
+          ? evalOpeningHoursForDay(p.openingHoursRaw, dia.data, p.pais ?? 'BR', p.estado ?? '')
+          : null;
+      lista.push(avaliado);
     }
     horariosPorDia.set(dia.data, lista);
   }
@@ -168,7 +172,9 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const horariosPrimeiroDia = horariosPorDia.get(primeiroDia) ?? [];
 
   const compactPois = body.pois.slice(0, 80).map((p, idx) => {
-    const h = horariosPrimeiroDia[idx] ?? { abre: '', fecha: '' };
+      const h = horariosPrimeiroDia[idx];
+      const intervalo = h?.estado === 'aberto' ? h.intervalos[0] : undefined;
+      const horarioDesconhecido = !p.openingHoursRaw || h?.estado === 'desconhecido';
     return {
       id: p.id,
       nome: p.nome,
@@ -178,8 +184,10 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       lat: Number(p.lat.toFixed(5)),
       lng: Number(p.lng.toFixed(5)),
       visitaSugeridaMin: p.tempoVisitaMin,
-      abre: h.abre || null,
-      fecha: h.fecha || null,
+      abre: intervalo?.abre ?? (horarioDesconhecido ? p.abre ?? null : null),
+      fecha: intervalo?.fecha ?? (horarioDesconhecido ? p.fecha ?? null : null),
+      fechadoNoDia: h?.estado === 'fechado',
+      conferirHorarioFeriado: Boolean(h?.feriado),
       openingHoursRaw: p.openingHoursRaw ?? null,
       relevancia: p.destaque ?? 0,
       ...(p.iconePrincipal ? { iconePrincipal: true } : {}),
@@ -207,6 +215,9 @@ Regras obrigatórias:
    - Janela 3h–5h: no máximo 1 refeição principal e, opcionalmente, 1 pausa rápida de café/bar.
    - Janela 6h+: no máximo 2 refeições principais (almoço e jantar) e 1 pausa leve de café/sobremesa/bar.
    - Nunca marque almoço às 09:00 nem bar noturno de manhã. Respeite "abre" e "fecha" quando informados.
+   - Em cada parada, informe "refeicao" como "almoco", "jantar", "cafe" ou "nenhuma". Use "nenhuma" para atrações; marque restaurantes, cafés, bares, padarias e sorveterias conforme o papel de refeição, inclusive bares.
+   - O código calcula horário e rótulo final da refeição; não determine isso pelo campo "papel".
+   - Se "conferirHorarioFeriado" for true, inclua "confira o horário no feriado" no motivo.
 4. Agrupe geograficamente as paradas de cada dia (um bairro/eixo por dia ou bloco) para evitar zigue-zague.
 5. Descarte qualquer local administrativo, comercial sem graça ou rede genérica.
 6. Use EXCLUSIVAMENTE poiIds da lista fornecida. Retorne TODOS os dias solicitados com o mesmo "numero".
@@ -315,6 +326,7 @@ Regras obrigatórias:
             papel: String(s.papel || 'Parada').trim().slice(0, 28),
             motivo: String(s.motivo || '').trim().slice(0, 180),
             isHiddenGem: Boolean(s.isHiddenGem),
+            refeicao: ['almoco', 'jantar', 'cafe'].includes(s.refeicao) ? s.refeicao : 'nenhuma',
           });
         }
         cleanedDays.push({

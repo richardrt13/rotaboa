@@ -39,6 +39,8 @@ interface PoiResult {
   abre?: string;
   fecha?: string;
   openingHoursRaw?: string;
+  pais?: string;
+  estado?: string;
   fonte: 'osm' | 'mapbox';
   destaque: number;
   potencialJoia?: boolean;
@@ -115,8 +117,7 @@ function evalHoursReference(raw: string | undefined): { abre?: string; fecha?: s
   if (!raw) return {};
   const ref = new Date().toISOString().slice(0, 10);
   const avaliado = evalOpeningHoursForDay(raw, ref);
-  if (!avaliado) return {};
-  return { abre: avaliado.abre, fecha: avaliado.fecha };
+  return avaliado.estado === 'aberto' ? avaliado.intervalos[0] ?? {} : {};
 }
 
 function categorize(tags: Record<string, string>): {
@@ -575,6 +576,8 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
         abre,
         fecha,
         openingHoursRaw,
+        pais: tags['addr:country'] ?? 'BR',
+        estado: tags['addr:state'] ?? '',
         fonte: 'osm',
         destaque,
         potencialJoia,

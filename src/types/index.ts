@@ -53,12 +53,17 @@ export interface POI {
   tempoVisitaMin: number;
   abre?: string;
   fecha?: string;
+  openingHoursRaw?: string;
+  pais?: string;
+  estado?: string;
   fonte?: 'osm' | 'mapbox';
   destaque?: number;
   potencialJoia?: boolean;
   papel?: string;
   motivo?: string;
   isHiddenGem?: boolean;
+  refeicao?: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
+  conferirHorarioFeriado?: boolean;
 }
 
 export interface PassoAnimacao {
@@ -92,6 +97,8 @@ export interface ParadaComHorario {
   papel?: string;
   motivo?: string;
   isHiddenGem?: boolean;
+  refeicao?: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
+  conferirHorarioFeriado?: boolean;
 }
 
 export interface TrechoRota {

@@ -601,6 +601,7 @@ export default function App() {
                                     ? `${parada.papel} — `
                                     : ''}
                                 {parada.categoria}
+                                {parada.conferirHorarioFeriado ? ' · confira o horário no feriado' : ''}
                               </div>
                               {parada.motivo && (
                                 <p className="text-[11px] leading-snug text-zinc-700 mt-0.5">
