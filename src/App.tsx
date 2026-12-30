@@ -5,7 +5,9 @@ import {
   MapPin,
   PanelLeftClose,
   PanelLeftOpen,
+  Repeat2,
   RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import { GlassSurfaceProvider } from '@/components/liquid-glass/glass-surface';
 import { GlassCard } from '@/components/liquid-glass/glass-card';
@@ -18,6 +20,8 @@ import { LocationField } from '@/components/LocationField';
 import { CuriositiesCard } from '@/components/CuriositiesCard';
 import { MapCanvas } from '@/components/MapCanvas';
 import { buildTripDays } from '@/lib/tripDays';
+import { alternativasProximas } from '@/lib/routeEditing';
+import { horaTerminoRota } from '@/lib/routeSummary';
 import { useRouteStore } from '@/state/routeStore';
 import type { SugestaoLugar } from '@/types';
 
@@ -52,6 +56,7 @@ export default function App() {
     resultadoViagem,
     diaAtivoIdx,
     resultadoAlgoritmo,
+    pois,
     faseAnimacao,
     setCidade,
     setOrigem,
@@ -63,6 +68,8 @@ export default function App() {
     setPreferencia,
     setParadaFocadaId,
     selecionarDia,
+    removerParada,
+    trocarParada,
     repetirAnimacao,
     gerarRoteiro,
     reiniciar,
@@ -74,6 +81,8 @@ export default function App() {
   const [gpsErro, setGpsErro] = useState<string | null>(null);
   const [actionResetKey, setActionResetKey] = useState(0);
   const [segundosPensando, setSegundosPensando] = useState(0);
+  const [trocaAbertaId, setTrocaAbertaId] = useState<string | null>(null);
+  const [paradaEditandoId, setParadaEditandoId] = useState<string | null>(null);
   const conteudoPainelRef = useRef<HTMLDivElement>(null);
 
   const processando =
@@ -211,6 +220,7 @@ export default function App() {
       })),
     [resultadoViagem],
   );
+  const terminoRota = resultadoAlgoritmo ? horaTerminoRota(resultadoAlgoritmo) : null;
 
   return (
     <GlassSurfaceProvider surface="hybrid">
@@ -318,7 +328,7 @@ export default function App() {
                   size="sm"
                   onClick={() => setPainelAberto(false)}
                   aria-label="Recolher painel lateral"
-                  className="hidden sm:inline-flex px-2.5"
+                    className="px-2.5"
                 >
                   <PanelLeftClose className="size-4" />
                 </GlassButton>
@@ -567,63 +577,120 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+                    {terminoRota && (
+                      <p className="pt-1 text-[11px] text-zinc-600">
+                        Termina às {terminoRota}
+                      </p>
+                    )}
                   </div>
 
                   {/* Lista clicável de paradas do dia */}
                   <ol className="divide-y divide-zinc-900/8">
                     {resultadoAlgoritmo.paradasComHorario.map((parada) => {
                       const ativa = parada.poiId === paradaFocadaId;
+                      const alternativas = alternativasProximas(parada, pois);
                       return (
-                        <li key={parada.poiId}>
-                          <button
-                            type="button"
-                            onClick={() => setParadaFocadaId(parada.poiId)}
-                            className={`w-full text-left py-2 px-1.5 rounded-xl flex items-start gap-2.5 transition-colors ${
-                              ativa ? 'bg-zinc-900/8' : 'hover:bg-zinc-900/5'
-                            }`}
-                          >
-                            <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-[10px] font-medium text-zinc-50">
-                              {parada.ordem}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-[13px] font-medium text-zinc-900 truncate">
-                                  {parada.nome}
-                                </span>
-                                <span className="text-[10px] text-zinc-500 shrink-0">
-                                  {parada.tempoDeslocamentoMin} min
-                                </span>
+                        <li key={parada.poiId} className="py-2">
+                          <div className={`rounded-xl px-1.5 ${ativa ? 'bg-zinc-900/8' : ''}`}>
+                            <button
+                              type="button"
+                              onClick={() => setParadaFocadaId(parada.poiId)}
+                              className="w-full text-left py-1.5 flex items-start gap-2.5 transition-colors"
+                            >
+                              <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-[10px] font-medium text-zinc-50">
+                                {parada.ordem}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="text-[13px] font-medium text-zinc-900 line-clamp-2">
+                                    {parada.nome}
+                                  </span>
+                                  <span className="text-[10px] text-zinc-500 shrink-0">
+                                    {parada.tempoDeslocamentoMin} min de carro
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-zinc-600 mt-0.5">
+                                  {parada.isHiddenGem
+                                    ? 'Joia escondida — '
+                                    : parada.papel
+                                      ? `${parada.papel} — `
+                                      : ''}
+                                  {parada.categoria}
+                                  {parada.conferirHorarioFeriado ? ' · confira o horário no feriado' : ''}
+                                </div>
+                                {parada.motivo && (
+                                  <p className="text-[11px] leading-snug text-zinc-700 mt-0.5">
+                                    {parada.motivo}
+                                  </p>
+                                )}
+                                <div className="inline-flex items-center gap-1 text-[10px] text-zinc-600 mt-1">
+                                  <Clock className="size-3 text-zinc-500" />
+                                  <span>
+                                    {parada.chegadaFormatada} até {parada.saidaFormatada} (
+                                    {parada.tempoVisitaMin} min)
+                                  </span>
+                                </div>
                               </div>
-                              <div className="text-[11px] text-zinc-600 mt-0.5">
-                                {parada.isHiddenGem
-                                  ? 'Joia escondida — '
-                                  : parada.papel
-                                    ? `${parada.papel} — `
-                                    : ''}
-                                {parada.categoria}
-                              </div>
-                              {parada.motivo && (
-                                <p className="text-[11px] leading-snug text-zinc-700 mt-0.5">
-                                  {parada.motivo}
-                                </p>
-                              )}
-                              <div className="inline-flex items-center gap-1 text-[10px] text-zinc-600 mt-1">
-                                <Clock className="size-3 text-zinc-500" />
-                                <span>
-                                  {parada.chegadaFormatada} até {parada.saidaFormatada} (
-                                  {parada.tempoVisitaMin} min)
-                                </span>
-                              </div>
+                            </button>
+                            <div className="flex gap-2 pb-1.5 pl-7">
+                              <button
+                                type="button"
+                                disabled={paradaEditandoId === parada.poiId}
+                                onClick={() => setTrocaAbertaId(trocaAbertaId === parada.poiId ? null : parada.poiId)}
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] text-zinc-700 ring-1 ring-zinc-900/10 hover:bg-white/60 disabled:opacity-50"
+                              >
+                                <Repeat2 className="size-3" /> Trocar
+                              </button>
+                              <button
+                                type="button"
+                                disabled={paradaEditandoId === parada.poiId}
+                                onClick={async () => {
+                                  setParadaEditandoId(parada.poiId);
+                                  await removerParada(parada.poiId);
+                                  setTrocaAbertaId(null);
+                                  setParadaEditandoId(null);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] text-zinc-700 ring-1 ring-zinc-900/10 hover:bg-white/60 disabled:opacity-50"
+                              >
+                                <Trash2 className="size-3" /> Remover
+                              </button>
                             </div>
-                          </button>
+                            {trocaAbertaId === parada.poiId && (
+                              <div className="ml-7 mb-2 rounded-xl bg-white/55 p-2 ring-1 ring-black/5">
+                                <p className="px-1 pb-1 text-[10px] text-zinc-600">Alternativas próximas · {parada.categoria}</p>
+                                {alternativas.length ? alternativas.map((alternativa) => (
+                                  <button
+                                    key={alternativa.id}
+                                    type="button"
+                                    disabled={paradaEditandoId === parada.poiId}
+                                    onClick={async () => {
+                                      setParadaEditandoId(parada.poiId);
+                                      await trocarParada(parada.poiId, alternativa.id);
+                                      setTrocaAbertaId(null);
+                                      setParadaEditandoId(null);
+                                    }}
+                                    className="block w-full rounded-lg px-2 py-1.5 text-left text-[11px] text-zinc-800 hover:bg-white/70 disabled:opacity-50"
+                                  >
+                                    {alternativa.nome}
+                                  </button>
+                                )) : <p className="px-1 py-1 text-[11px] text-zinc-500">Nenhuma alternativa próxima disponível.</p>}
+                              </div>
+                            )}
+                          </div>
                         </li>
                       );
                     })}
                   </ol>
 
+                  {(resultadoAlgoritmo.tempoLivre ?? []).map((intervalo, idx) => (
+                    <div key={`tempo-livre-${idx}`} className="text-[11px] text-zinc-600">
+                      Tempo livre: {formatarDuracao(intervalo.fimMin - intervalo.inicioMin)}
+                    </div>
+                  ))}
+
                   {resultadoAlgoritmo.retornaOrigem && resultadoAlgoritmo.tempoRetornoMin > 0 && (
                     <div className="pt-2 border-t border-zinc-900/10 text-[11px] text-zinc-600">
-                      Retorno à base em cerca de {resultadoAlgoritmo.tempoRetornoMin} min (
+                      Retorno à base em cerca de {resultadoAlgoritmo.tempoRetornoMin} min de carro (
                       {(resultadoAlgoritmo.distanciaRetornoM / 1000).toFixed(1)} km).
                     </div>
                   )}
@@ -653,7 +720,7 @@ export default function App() {
         </aside>
 
         {!painelAberto && !processando && (
-          <div data-rb-ui="true" className="fixed top-4 left-4 z-30 hidden sm:block">
+          <div data-rb-ui="true" className="fixed top-4 left-4 z-30">
             <GlassButton
               size="md"
               onClick={() => setPainelAberto(true)}

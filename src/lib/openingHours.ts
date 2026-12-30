@@ -1,51 +1,27 @@
 import OpeningHours from 'opening_hours';
 
-function startOfDayLocal(dateISO: string): Date {
+export interface IntervaloAbertura { abre: string; fecha: string; fechaDiaSeguinte?: boolean }
+export interface HorariosAbertura { estado: 'aberto' | 'fechado' | 'desconhecido'; intervalos: IntervaloAbertura[]; feriado: boolean }
+
+function localDate(dateISO: string, hh = 0, mm = 0): Date {
   const [y, m, d] = dateISO.split('-').map(Number);
-  return new Date(y, m - 1, d, 0, 0, 0, 0);
+  return new Date(y, m - 1, d, hh, mm, 0, 0);
 }
+function hhmm(date: Date): string { return `${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`; }
 
-function endOfDayLocal(dateISO: string): Date {
-  const [y, m, d] = dateISO.split('-').map(Number);
-  return new Date(y, m - 1, d, 23, 59, 59, 999);
-}
-
-function hhmmLocal(date: Date): string {
-  const h = String(date.getHours()).padStart(2, '0');
-  const min = String(date.getMinutes()).padStart(2, '0');
-  return `${h}:${min}`;
-}
-
-/**
- * Avalia a string opening_hours do OSM para uma data específica e retorna
- * o intervalo de abertura do dia (abre/fecha). Retorna null se fechado o dia todo
- * ou se a string não puder ser interpretada.
- *
- * Exemplos aceitos:
- *   "Tu-Su 09:00-18:00"  -> segunda fechada
- *   "12:00-14:30,19:00-23:00"  -> dois intervalos no mesmo dia
- *   "Fr,Sa 18:00-02:00"  -> passa da meia-noite
- *   "24/7"               -> aberto o dia todo
- */
-export function evalOpeningHoursForDay(
-  osmString: string | undefined,
-  dateISO: string,
-): { abre: string; fecha: string } | null {
-  if (!osmString) return null;
-  const trimmed = osmString.trim();
-  if (trimmed === '24/7') {
-    return { abre: '00:00', fecha: '23:59' };
-  }
+export function evalOpeningHoursForDay(raw: string | undefined, dateISO: string, country = 'BR', state = ''): HorariosAbertura {
+  if (!raw?.trim()) return { estado: 'desconhecido', intervalos: [], feriado: false };
   try {
-    const oh = new OpeningHours(trimmed);
-    const from = startOfDayLocal(dateISO);
-    const to = endOfDayLocal(dateISO);
-    const intervals = oh.getOpenIntervals(from, to);
-    if (!intervals || intervals.length === 0) return null;
-    const abre = hhmmLocal(intervals[0][0]);
-    const fecha = hhmmLocal(intervals[intervals.length - 1][1]);
-    return { abre, fecha };
+    const oh = new OpeningHours(raw.trim(), { address: { country_code: country.toLowerCase(), state } });
+    const from = localDate(dateISO);
+    const to = localDate(dateISO, 23, 59);
+    to.setDate(to.getDate() + 1);
+    to.setHours(3, 0, 0, 0);
+    const intervals = oh.getOpenIntervals(from, to).filter(([a]) => a.getDate() === from.getDate()).map(([a, b]) => ({
+      abre: hhmm(a), fecha: hhmm(b), fechaDiaSeguinte: b.getDate() !== a.getDate(),
+    }));
+    return { estado: intervals.length ? 'aberto' : 'fechado', intervalos: intervals, feriado: /PH/.test(raw) };
   } catch {
-    return null;
+    return { estado: 'desconhecido', intervalos: [], feriado: /PH/.test(raw) };
   }
 }

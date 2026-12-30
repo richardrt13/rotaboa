@@ -53,12 +53,18 @@ export interface POI {
   tempoVisitaMin: number;
   abre?: string;
   fecha?: string;
+  openingHoursRaw?: string;
+  pais?: string;
+  estado?: string;
   fonte?: 'osm' | 'mapbox';
   destaque?: number;
   potencialJoia?: boolean;
   papel?: string;
   motivo?: string;
   isHiddenGem?: boolean;
+  refeicao?: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
+  conferirHorarioFeriado?: boolean;
+  inicioSugeridoMin?: number;
 }
 
 export interface PassoAnimacao {
@@ -92,6 +98,11 @@ export interface ParadaComHorario {
   papel?: string;
   motivo?: string;
   isHiddenGem?: boolean;
+  refeicao?: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
+  conferirHorarioFeriado?: boolean;
+  openingHoursRaw?: string;
+  pais?: string;
+  estado?: string;
 }
 
 export interface TrechoRota {
@@ -127,6 +138,7 @@ export interface ResultadoRota {
   rotaViaria: Array<[number, number]> | null;
   trechos?: TrechoRota[];
   paradasComHorario: ParadaComHorario[];
+  tempoLivre?: Array<{ inicioMin: number; fimMin: number }>;
   fontePois: 'osm' | 'mapbox';
   fonteTrajeto: 'mapbox_directions' | 'estimativa_linear';
 }
