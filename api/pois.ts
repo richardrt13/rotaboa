@@ -302,12 +302,39 @@ Para cada item informe:
   return [];
 }
 
+import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './lib/nominatimCache';
+
 async function geocodeNominatim(
   seed: IconicSeed,
   cidade: string,
   centerLat: number,
   centerLng: number,
 ): Promise<PoiResult | null> {
+  const cacheKey = `${normalizeName(seed.nome)}|${normalizeName(cidade)}`;
+  const cached = nominatimCacheGet(cacheKey);
+  if (cached) {
+    const lat = cached.lat;
+    const lng = cached.lon;
+    if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
+    const addrParts = (cached.display_name ?? '').split(',').map((s) => s.trim()).slice(1, 3).join(', ');
+    const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
+    return {
+      id: `icon-${cached.lat}-${cached.lon}`,
+      nome: seed.nome.trim(),
+      categoria: seed.categoria.trim() || (grupo === 'gastronomia' ? 'Restaurante' : 'Atração'),
+      subtipo: cached.type || 'icone',
+      grupo,
+      lat,
+      lng,
+      endereco: addrParts,
+      tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
+      fonte: 'osm',
+      destaque: 25,
+      potencialJoia: false,
+      iconePrincipal: true,
+    };
+  }
+
   const latDelta = 0.25; // ~28km
   const lngDelta = 0.32;
   const viewbox = [
@@ -328,12 +355,14 @@ async function geocodeNominatim(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const resp = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
-      headers: {
-        'User-Agent': 'RotaBoa/1.0 (+https://rotaboa.app)',
-        Accept: 'application/json',
-      },
-      signal: controller.signal,
+    const resp = await nominatimRateLimited(async () => {
+      return fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+        headers: {
+          'User-Agent': 'RotaBoa/1.0 (+https://rotaboa-rust.vercel.app)',
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
     });
     clearTimeout(timer);
     if (!resp.ok) return null;
@@ -350,6 +379,8 @@ async function geocodeNominatim(
     const lng = Number(item.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
     if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
+
+    nominatimCacheSet(cacheKey, { lat, lon, display_name: item.display_name ?? '', type: item.type ?? '' });
 
     const addrParts = (item.display_name ?? '').split(',').map((s) => s.trim()).slice(1, 3).join(', ');
     const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
@@ -375,30 +406,96 @@ async function geocodeNominatim(
   }
 }
 
+function matchIconWithOverpass(
+  seed: IconicSeed,
+  elements: OverpassElement[],
+): { lat: number; lng: number; display_name: string; type: string } | null {
+  const seedNorm = normalizeName(seed.nome);
+  if (!seedNorm) return null;
+
+  let best: { el: OverpassElement; dist: number } | null = null;
+  for (const el of elements) {
+    const tags = el.tags ?? {};
+    const nome = tags.name?.trim();
+    if (!nome) continue;
+    const elNorm = normalizeName(nome);
+    // Match exato ou contido
+    if (elNorm === seedNorm || elNorm.includes(seedNorm) || seedNorm.includes(elNorm)) {
+      const elLat = el.lat ?? el.center?.lat;
+      const elLng = el.lon ?? el.center?.lon;
+      if (typeof elLat !== 'number' || typeof elLng !== 'number') continue;
+      const dist = haversineM(0, 0, elLat, elLng); // distancia dummy, so para ordenacao
+      if (!best || dist < best.dist) {
+        best = { el, dist };
+      }
+    }
+  }
+  if (!best) return null;
+  const el = best.el;
+  const tags = el.tags ?? {};
+  return {
+    lat: el.lat ?? el.center!.lat,
+    lng: el.lon ?? el.center!.lon,
+    display_name: tags.name ?? '',
+    type: tags.type ?? 'osm_match',
+  };
+}
+
 async function resolveIconicPois(
   cidade: string,
   centerLat: number,
   centerLng: number,
   dias: number,
+  elements: OverpassElement[],
 ): Promise<PoiResult[]> {
   const seeds = await fetchIconicSeeds(cidade, dias);
   if (seeds.length === 0) return [];
 
-  // Pequenos lotes paralelos para ser rápido sem sobrecarregar o Nominatim
   const results: PoiResult[] = [];
-  const batchSize = 3;
-  for (let i = 0; i < seeds.length; i += batchSize) {
-    const batch = seeds.slice(i, i + batchSize);
-    const settled = await Promise.all(
-      batch.map((seed) => geocodeNominatim(seed, cidade, centerLat, centerLng)),
-    );
-    for (const r of settled) {
-      if (r) results.push(r);
+  const notFound: string[] = [];
+
+  // 1) Primeiro tenta casar com o resultado do Overpass pelo nome (sem gastar requisicao Nominatim)
+  for (const seed of seeds) {
+    const match = matchIconWithOverpass(seed, elements);
+    if (match) {
+      const lat = match.lat;
+      const lng = match.lng;
+      if (haversineM(centerLat, centerLng, lat, lng) > 25000) {
+        notFound.push(`${seed.nome} (fora do raio)`);
+        continue;
+      }
+      const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
+      results.push({
+        id: `icon-osm-${normalizeName(seed.nome)}`,
+        nome: seed.nome.trim(),
+        categoria: seed.categoria.trim() || (grupo === 'gastronomia' ? 'Restaurante' : 'Atração'),
+        subtipo: match.type || 'icone',
+        grupo,
+        lat,
+        lng,
+        endereco: '',
+        tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
+        fonte: 'osm',
+        destaque: 25,
+        potencialJoia: false,
+        iconePrincipal: true,
+      });
+      continue;
     }
-    if (i + batchSize < seeds.length) {
-      await new Promise((r) => setTimeout(r, 120));
+
+    // 2) Nao achou no Overpass: geocodifica via Nominatim (com cache e rate limit)
+    const geo = await geocodeNominatim(seed, cidade, centerLat, centerLng);
+    if (geo) {
+      results.push(geo);
+    } else {
+      notFound.push(seed.nome);
     }
   }
+
+  if (notFound.length > 0) {
+    console.warn(`[pois] ícones do Gemini não resolvidos via Overpass/Nominatim: ${notFound.join(', ')}`);
+  }
+
   return results;
 }
 
@@ -423,12 +520,14 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   try {
-    // Roda em paralelo: âncoras icônicas (Gemini + Nominatim) + pool amplo Overpass (gastronomia e joias)
-    const [icones, elements] = await Promise.all([
-      cidade ? resolveIconicPois(cidade, lat, lng, diasParam) : Promise.resolve([]),
-      fetchOverpass(buildOverpassQuery(lat, lng, radiusM)),
-    ]);
+    // Overpass primeiro: necessario para pré-match de ícones pelo nome antes do Nominatim
+    const elements = await fetchOverpass(buildOverpassQuery(lat, lng, radiusM));
     logOverpassLimits(elements);
+
+    // Âncoras icônicas: casa com Overpass pelo nome; geocodifica só o que faltar (Nominatim com cache + 1 req/s)
+    const icones = cidade
+      ? await resolveIconicPois(cidade, lat, lng, diasParam, elements)
+      : [];
 
     const seenNames = new Set<string>();
     const mergedIcones: PoiResult[] = [];
