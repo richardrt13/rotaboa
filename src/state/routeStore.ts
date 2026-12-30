@@ -142,7 +142,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
 
   try {
     const coords = diaBase.polyline.map((c) => `${c.lng},${c.lat}`).join(';');
-    const dirParams = new URLSearchParams({ coords, meio: 'carro' });
+    const dirParams = new URLSearchParams({ coords });
     const dirRes = await fetch(`/api/route?${dirParams.toString()}`);
     if (!dirRes.ok) return { ...diaBase, trechos: fallbackTrechos };
 
@@ -219,6 +219,7 @@ export const useRouteStore = create<RouteState>()(
       horaPartida: defaults.horaPartida,
       retornaOrigem: true,
       preferencia: '',
+      meio: 'carro',
 
       pois: [],
       paradaFocadaId: null,
