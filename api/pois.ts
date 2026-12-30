@@ -1,4 +1,4 @@
-import { ipRateLimit, clientIp } from './lib/ipRateLimit';
+import { ipRateLimit, clientIp } from './lib/ipRateLimit.js';
 
 interface VercelLikeReq {
   query: Record<string, string | string[] | undefined>;
@@ -62,8 +62,8 @@ const OVERPASS_ENDPOINTS = [
 
 const FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
-import { evalOpeningHoursForDay } from '../src/lib/openingHours';
-import { matchIconWithOverpass } from '../src/lib/iconicOverpassMatch';
+import { evalOpeningHoursForDay } from '../src/lib/openingHours.js';
+import { matchIconWithOverpass } from '../src/lib/iconicOverpassMatch.js';
 
 const ICONIC_SCHEMA = {
   type: 'OBJECT',
@@ -307,7 +307,7 @@ Para cada item informe:
   return [];
 }
 
-import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './lib/nominatimCache';
+import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './lib/nominatimCache.js';
 
 async function geocodeNominatim(
   seed: IconicSeed,
@@ -385,7 +385,7 @@ async function geocodeNominatim(
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
     if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
 
-    nominatimCacheSet(cacheKey, { lat, lon, display_name: item.display_name ?? '', type: item.type ?? '' });
+    nominatimCacheSet(cacheKey, { lat, lon: lng, display_name: item.display_name ?? '', type: item.type ?? '' });
 
     const addrParts = (item.display_name ?? '').split(',').map((s) => s.trim()).slice(1, 3).join(', ');
     const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';

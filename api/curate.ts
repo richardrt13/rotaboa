@@ -1,4 +1,4 @@
-import { ipRateLimit, clientIp, validateBodySize } from './lib/ipRateLimit';
+import { ipRateLimit, clientIp, validateBodySize } from './lib/ipRateLimit.js';
 
 interface VercelLikeReq {
   method?: string;
@@ -11,8 +11,8 @@ interface VercelLikeRes {
   json: (body: unknown) => unknown;
 }
 
-import { evalOpeningHoursForDay } from '../src/lib/openingHours';
-import { buildGeminiHeliumRequest } from '../src/lib/geminiHeliumRequest';
+import { evalOpeningHoursForDay } from '../src/lib/openingHours.js';
+import { buildGeminiHeliumRequest } from '../src/lib/geminiHeliumRequest.js';
 
 interface CandidatePOI {
   id: string;

@@ -1,4 +1,4 @@
-import { ipRateLimit, clientIp, validateBodySize } from './lib/ipRateLimit';
+import { ipRateLimit, clientIp, validateBodySize } from './lib/ipRateLimit.js';
 
 interface VercelLikeReq {
   method?: string;
