@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { buildTripDays, defaultTripDates } from '@/lib/tripDays';
-import { otimizarDia } from '@/lib/otimizarDia';
+import { otimizarDia, redistribuirParadasPorProximidade } from '@/lib/otimizarDia';
+import { evalOpeningHoursForDay } from '@/lib/openingHours';
 import type {
   AlgoritmoStatus,
   CidadeSelecionada,
@@ -202,14 +203,34 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       const desloc = leg ? leg.durationMin : parada.tempoDeslocamentoMin;
       const dist = leg ? leg.distanceM : parada.distanciaTrechoM;
       const chegadaBruta = cursor + desloc;
+      const horarios = parada.openingHoursRaw
+        ? evalOpeningHoursForDay(parada.openingHoursRaw, diaBase.data, parada.pais ?? 'BR', parada.estado ?? '')
+        : null;
       const abreMin = parada.abre ? parseHHMM(parada.abre) : undefined;
       const refeicao = parada.refeicao ?? 'nenhuma';
       const janela = refeicao !== 'nenhuma' ? mealWindows[refeicao] : undefined;
-      const chegada = Math.max(chegadaBruta, abreMin ?? chegadaBruta, janela?.[0] ?? chegadaBruta);
-      const saida = chegada + parada.tempoVisitaMin;
+      let chegada = Math.max(chegadaBruta, abreMin ?? chegadaBruta, janela?.[0] ?? chegadaBruta);
+      let saida = chegada + parada.tempoVisitaMin;
       const fechaMin = parada.fecha ? parseHHMM(parada.fecha) : undefined;
+      if (horarios?.estado === 'fechado') {
+        invalidIds.add(parada.poiId);
+        continue;
+      }
+      if (horarios?.estado === 'aberto') {
+        const slot = horarios.intervalos.map((interval) => ({
+          start: Math.max(chegadaBruta, janela?.[0] ?? chegadaBruta, parseHHMM(interval.abre)),
+          end: parseHHMM(interval.fecha) + (interval.fechaDiaSeguinte ? 1440 : 0),
+        })).find((interval) => interval.start <= (janela?.[1] ?? Number.POSITIVE_INFINITY) && interval.start + parada.tempoVisitaMin <= interval.end && interval.start + parada.tempoVisitaMin <= horaFimMin);
+        if (!slot) {
+          invalidIds.add(parada.poiId);
+          continue;
+        }
+        chegada = slot.start;
+        saida = chegada + parada.tempoVisitaMin;
+      }
+      const fallbackHoursInvalid = (!parada.openingHoursRaw || horarios?.estado === 'desconhecido') && fechaMin !== undefined && saida > fechaMin;
       const comidaAnteriorInvalida = parada.grupo === 'gastronomia' && ultimaComidaFim !== null && (chegada - ultimaComidaFim < 90 || !teveAtracaoAposComida);
-      if ((janela && chegada > janela[1]) || saida > horaFimMin || (fechaMin !== undefined && saida > fechaMin) || comidaAnteriorInvalida) {
+      if ((janela && chegada > janela[1]) || saida > horaFimMin || fallbackHoursInvalid || comidaAnteriorInvalida) {
         invalidIds.add(parada.poiId);
         continue;
       }
@@ -540,6 +561,8 @@ export const useRouteStore = create<RouteState>()(
               manterOrdemCurada: false,
             })).filter((d) => d.pois.length > 0);
           }
+
+          diasCurados = redistribuirParadasPorProximidade(diasCurados);
 
           set({ algoritmoStatus: 'calculando' });
 

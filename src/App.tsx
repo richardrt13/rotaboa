@@ -622,6 +622,12 @@ export default function App() {
                     })}
                   </ol>
 
+                  {(resultadoAlgoritmo.tempoLivre ?? []).map((intervalo, idx) => (
+                    <div key={`tempo-livre-${idx}`} className="text-[11px] text-zinc-600">
+                      Tempo livre: {formatarDuracao(intervalo.fimMin - intervalo.inicioMin)}
+                    </div>
+                  ))}
+
                   {resultadoAlgoritmo.retornaOrigem && resultadoAlgoritmo.tempoRetornoMin > 0 && (
                     <div className="pt-2 border-t border-zinc-900/10 text-[11px] text-zinc-600">
                       Retorno à base em cerca de {resultadoAlgoritmo.tempoRetornoMin} min (

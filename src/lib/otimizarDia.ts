@@ -65,7 +65,7 @@ export function redistribuirParadasPorProximidade<T extends { plan: { data: stri
       const closePeers = day.pois.filter((other) => other.id !== poi.id && distance(other, poi) <= 3000);
       if (closePeers.length) continue;
       const options = result.flatMap((target, targetIdx) => {
-        if (targetIdx === dayIdx || target.pois.length >= 8) return [];
+        if (targetIdx === dayIdx || target.pois.length < 2 || target.pois.length >= 8) return [];
         const center = target.pois.length ? {
           lat: target.pois.reduce((sum, p) => sum + p.lat, 0) / target.pois.length,
           lng: target.pois.reduce((sum, p) => sum + p.lng, 0) / target.pois.length,
