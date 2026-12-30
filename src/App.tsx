@@ -21,6 +21,7 @@ import { CuriositiesCard } from '@/components/CuriositiesCard';
 import { MapCanvas } from '@/components/MapCanvas';
 import { buildTripDays } from '@/lib/tripDays';
 import { alternativasProximas } from '@/lib/routeEditing';
+import { horaTerminoRota } from '@/lib/routeSummary';
 import { useRouteStore } from '@/state/routeStore';
 import type { SugestaoLugar } from '@/types';
 
@@ -219,6 +220,7 @@ export default function App() {
       })),
     [resultadoViagem],
   );
+  const terminoRota = resultadoAlgoritmo ? horaTerminoRota(resultadoAlgoritmo) : null;
 
   return (
     <GlassSurfaceProvider surface="hybrid">
@@ -575,6 +577,11 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+                    {terminoRota && (
+                      <p className="pt-1 text-[11px] text-zinc-600">
+                        Termina às {terminoRota}
+                      </p>
+                    )}
                   </div>
 
                   {/* Lista clicável de paradas do dia */}
@@ -595,11 +602,11 @@ export default function App() {
                               </span>
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-start justify-between gap-2">
-                                  <span className="text-[13px] font-medium text-zinc-900 truncate">
+                                  <span className="text-[13px] font-medium text-zinc-900 line-clamp-2">
                                     {parada.nome}
                                   </span>
                                   <span className="text-[10px] text-zinc-500 shrink-0">
-                                    {parada.tempoDeslocamentoMin} min
+                                    {parada.tempoDeslocamentoMin} min de carro
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-zinc-600 mt-0.5">
@@ -683,7 +690,7 @@ export default function App() {
 
                   {resultadoAlgoritmo.retornaOrigem && resultadoAlgoritmo.tempoRetornoMin > 0 && (
                     <div className="pt-2 border-t border-zinc-900/10 text-[11px] text-zinc-600">
-                      Retorno à base em cerca de {resultadoAlgoritmo.tempoRetornoMin} min (
+                      Retorno à base em cerca de {resultadoAlgoritmo.tempoRetornoMin} min de carro (
                       {(resultadoAlgoritmo.distanciaRetornoM / 1000).toFixed(1)} km).
                     </div>
                   )}
