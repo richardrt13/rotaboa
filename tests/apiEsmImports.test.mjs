@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const apiFiles = readdirSync('api', { withFileTypes: true })
+  .flatMap((entry) => entry.isDirectory()
+    ? readdirSync(join('api', entry.name), { withFileTypes: true })
+      .filter((child) => child.isFile() && child.name.endsWith('.ts'))
+      .map((child) => join('api', entry.name, child.name))
+    : entry.isFile() && entry.name.endsWith('.ts')
+      ? [join('api', entry.name)]
+      : []);
+
+test('Vercel API modules use explicit extensions for relative ESM imports', () => {
+  for (const file of apiFiles) {
+    const source = readFileSync(file, 'utf8');
+    for (const match of source.matchAll(/\bfrom\s+['"](\.\.?\/[^'"]+)['"]/g)) {
+      assert.match(match[1], /\.js$/, `${file} imports ${match[1]} without an ESM extension`);
+    }
+  }
+});

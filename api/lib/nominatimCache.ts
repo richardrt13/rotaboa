@@ -57,7 +57,7 @@ export function nominatimCacheGet(key: string): CacheEntry | null {
   return entry;
 }
 
-export function nominatimCacheSet(key: string, value: CacheEntry): void {
+export function nominatimCacheSet(key: string, value: Omit<CacheEntry, 'ts'>): void {
   const map = loadCache();
   map.set(key, { ...value, ts: Date.now() });
   saveCache(map);

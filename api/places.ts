@@ -1,4 +1,4 @@
-import { termosConferem } from '../src/lib/searchTerms';
+import { termosConferem } from '../src/lib/searchTerms.js';
 
 interface VercelLikeReq {
   query: Record<string, string | string[] | undefined>;
