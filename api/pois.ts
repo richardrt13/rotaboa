@@ -120,6 +120,10 @@ function categorize(tags: Record<string, string>): {
   grupo: 'atracao' | 'gastronomia';
   tempoVisitaMin: number;
 } {
+  if (tags.natural === 'beach') {
+    return { categoria: 'Praia', subtipo: 'praia', grupo: 'atracao', tempoVisitaMin: 70 };
+  }
+
   const amenity = tags.amenity ?? '';
   if (['restaurant', 'cafe', 'bakery', 'bar', 'pub', 'ice_cream'].includes(amenity)) {
     switch (amenity) {
@@ -154,7 +158,9 @@ function categorize(tags: Record<string, string>): {
   if (tourism === 'aquarium' || tourism === 'zoo') {
     return { categoria: tourism === 'zoo' ? 'Zoológico' : 'Aquário', subtipo: tourism, grupo: 'atracao', tempoVisitaMin: 75 };
   }
-  if (tags.leisure === 'park') return { categoria: 'Parque', subtipo: 'parque', grupo: 'atracao', tempoVisitaMin: 50 };
+  if (tags.leisure === 'park') {
+    return { categoria: 'Parque', subtipo: 'parque', grupo: 'atracao', tempoVisitaMin: 50 };
+  }
   if (tourism === 'attraction') return { categoria: 'Atração', subtipo: 'atracao', grupo: 'atracao', tempoVisitaMin: 45 };
   if (historic === 'monument' || historic === 'memorial') {
     return { categoria: 'Monumento', subtipo: historic, grupo: 'atracao', tempoVisitaMin: 25 };
@@ -175,26 +181,54 @@ function buildAddress(tags: Record<string, string>): string {
   return '';
 }
 
-function buildOverpassQuery(lat: number, lng: number, radiusM: number, limit: number): string {
+const ATR_OUT_LIMIT = 600;
+const FOOD_OUT_LIMIT = 400;
+const FOOD_AMENITIES = new Set(['restaurant', 'cafe', 'bakery', 'bar', 'pub', 'ice_cream']);
+
+function buildOverpassQuery(lat: number, lng: number, radiusM: number): string {
   const foodRadius = Math.min(8500, Math.round(radiusM * 0.78));
+  // Dois conjuntos com limite próprio. Um único `out` ordena por id e corta
+  // o resto: nós de comida enchiam a cota antes das vias (museus em área).
+  // https://wiki.openstreetmap.org/wiki/Overpass_API/Overpass_QL
   return `
-    [out:json][timeout:14];
+    [out:json][timeout:25];
     (
       nwr["tourism"~"^(attraction|museum|viewpoint|gallery|aquarium|zoo)$"]["name"](around:${radiusM},${lat},${lng});
       nwr["historic"~"^(monument|memorial|castle|ruins|fort)$"]["name"](around:${radiusM},${lat},${lng});
       nwr["amenity"="marketplace"]["name"](around:${radiusM},${lat},${lng});
-      nwr["leisure"="park"]["wikipedia"](around:${radiusM},${lat},${lng});
+      nwr["leisure"="park"]["name"]["wikipedia"](around:${radiusM},${lat},${lng});
+      nwr["leisure"="park"]["name"]["wikidata"](around:${radiusM},${lat},${lng});
+      nwr["natural"="beach"]["name"](around:${radiusM},${lat},${lng});
+    )->.atr;
+    (
       nwr["amenity"~"^(restaurant|cafe|bakery|bar|pub|ice_cream)$"]["name"](around:${foodRadius},${lat},${lng});
-    );
-    out center ${limit};
+    )->.food;
+    .atr out center ${ATR_OUT_LIMIT};
+    .food out center ${FOOD_OUT_LIMIT};
   `.trim();
+}
+
+function logOverpassLimits(elements: OverpassElement[]): void {
+  let atr = 0;
+  let food = 0;
+  for (const el of elements) {
+    const amenity = el.tags?.amenity ?? '';
+    if (FOOD_AMENITIES.has(amenity)) food += 1;
+    else atr += 1;
+  }
+  if (atr >= ATR_OUT_LIMIT) {
+    console.warn(`[pois] limite Overpass de atrações atingido (${ATR_OUT_LIMIT})`);
+  }
+  if (food >= FOOD_OUT_LIMIT) {
+    console.warn(`[pois] limite Overpass de comida atingido (${FOOD_OUT_LIMIT})`);
+  }
 }
 
 async function fetchOverpass(query: string): Promise<OverpassElement[]> {
   for (const endpoint of OVERPASS_ENDPOINTS) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 13000);
+      const timer = setTimeout(() => controller.abort(), 28000);
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -388,13 +422,12 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   try {
-    const outLimit = diasParam >= 8 ? 420 : diasParam >= 4 ? 320 : 240;
-
     // Roda em paralelo: âncoras icônicas (Gemini + Nominatim) + pool amplo Overpass (gastronomia e joias)
     const [icones, elements] = await Promise.all([
       cidade ? resolveIconicPois(cidade, lat, lng, diasParam) : Promise.resolve([]),
-      fetchOverpass(buildOverpassQuery(lat, lng, radiusM, outLimit)),
+      fetchOverpass(buildOverpassQuery(lat, lng, radiusM)),
     ]);
+    logOverpassLimits(elements);
 
     const seenNames = new Set<string>();
     const mergedIcones: PoiResult[] = [];
