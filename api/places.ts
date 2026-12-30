@@ -1,3 +1,5 @@
+import { termosConferem } from '../src/lib/searchTerms';
+
 interface VercelLikeReq {
   query: Record<string, string | string[] | undefined>;
 }
@@ -23,6 +25,34 @@ interface MapboxFeature {
   context?: Array<{ id: string; text: string }>;
 }
 
+interface SearchContext {
+  place?: { name?: string };
+}
+
+interface SearchSuggestion {
+  name?: string;
+  mapbox_id?: string;
+  feature_type?: string;
+  address?: string;
+  full_address?: string;
+  place_formatted?: string;
+  context?: SearchContext;
+}
+
+interface SearchFeature {
+  geometry?: { coordinates?: [number, number] };
+  properties?: {
+    name?: string;
+    mapbox_id?: string;
+    feature_type?: string;
+    address?: string;
+    full_address?: string;
+    place_formatted?: string;
+    context?: SearchContext;
+    coordinates?: { longitude?: number; latitude?: number };
+  };
+}
+
 function extractCity(feature: MapboxFeature): string {
   if (feature.place_type?.includes('place')) return feature.text ?? feature.place_name.split(',')[0];
   const ctx = feature.context?.find((c) => c.id.startsWith('place.'));
@@ -36,7 +66,9 @@ function extractContext(feature: MapboxFeature): string {
 
 function translateType(placeType: string | undefined): string {
   switch (placeType) {
-    case 'place': return 'Cidade';
+    case 'place':
+    case 'city':
+      return 'Cidade';
     case 'district': return 'Distrito';
     case 'neighborhood': return 'Bairro';
     case 'locality': return 'Localidade';
@@ -44,58 +76,202 @@ function translateType(placeType: string | undefined): string {
     case 'poi': return 'Ponto de interesse';
     case 'postcode': return 'CEP';
     case 'region': return 'Estado';
+    case 'street': return 'Rua';
     default: return 'Local';
   }
 }
 
-export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
-  const q = getParam(req, 'q')?.trim();
-  if (!q || q.length < 2) {
-    return res.status(200).json({ sugestoes: [] });
+function mapboxToken(): string | undefined {
+  return process.env.VITE_MAPBOX_ACCESS_TOKEN || process.env.MAPBOX_ACCESS_TOKEN;
+}
+
+function sessionTokenValido(token: string | undefined): token is string {
+  return Boolean(token && /^[0-9a-f-]{16,64}$/i.test(token));
+}
+
+function textoSugestao(partes: Array<string | undefined>): string {
+  return partes.filter(Boolean).join(' ');
+}
+
+async function buscarGeocoding(
+  q: string,
+  types: string,
+  proximity: string | undefined,
+  token: string,
+  res: VercelLikeRes,
+) {
+  const params = new URLSearchParams({
+    access_token: token,
+    language: 'pt-BR',
+    limit: '6',
+    types,
+    autocomplete: 'true',
+  });
+  if (proximity && /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(proximity)) {
+    params.set('proximity', proximity);
   }
 
-  const token = process.env.VITE_MAPBOX_ACCESS_TOKEN || process.env.MAPBOX_ACCESS_TOKEN;
+  const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(q)}.json?${params.toString()}`;
+  const response = await fetch(url);
+  if (!response.ok) {
+    return res.status(response.status).json({ error: 'Falha ao consultar Mapbox Geocoding' });
+  }
+
+  const data = (await response.json()) as { features?: MapboxFeature[] };
+  const sugestoes = (data.features ?? []).map((feature) => {
+    const tipoRaw = feature.place_type?.[0];
+    return {
+      id: feature.id,
+      titulo: feature.text ?? feature.place_name.split(',')[0],
+      nome: feature.place_name,
+      contexto: extractContext(feature),
+      cidade: extractCity(feature),
+      coordenadas: feature.center,
+      tipo: translateType(tipoRaw),
+      tipoRaw: tipoRaw ?? 'place',
+    };
+  });
+
+  return res.status(200).json({ sugestoes });
+}
+
+async function sugerirSearchBox(
+  q: string,
+  sessionToken: string,
+  proximity: string | undefined,
+  token: string,
+  res: VercelLikeRes,
+) {
+  const params = new URLSearchParams({
+    q,
+    access_token: token,
+    session_token: sessionToken,
+    language: 'pt',
+    limit: '8',
+    types: 'poi,address',
+  });
+  if (proximity && /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(proximity)) {
+    params.set('proximity', proximity);
+  }
+
+  const url = `https://api.mapbox.com/search/searchbox/v1/suggest?${params.toString()}`;
+  const response = await fetch(url);
+  if (!response.ok) {
+    return res.status(response.status).json({ error: 'Falha ao consultar Mapbox Search Box' });
+  }
+
+  const data = (await response.json()) as { suggestions?: SearchSuggestion[] };
+  const sugestoes = (data.suggestions ?? [])
+    .filter((item) => {
+      if (!item.mapbox_id || !item.name) return false;
+      const texto = textoSugestao([item.name, item.address, item.full_address, item.place_formatted]);
+      return termosConferem(q, texto);
+    })
+    .map((item) => ({
+      id: item.mapbox_id as string,
+      titulo: item.name as string,
+      nome: item.full_address || item.name || '',
+      contexto: item.place_formatted || item.address || '',
+      cidade: item.context?.place?.name ?? '',
+      tipo: translateType(item.feature_type),
+      tipoRaw: item.feature_type ?? 'poi',
+    }));
+
+  return res.status(200).json({ sugestoes });
+}
+
+async function recuperarSearchBox(
+  mapboxId: string,
+  sessionToken: string,
+  q: string,
+  token: string,
+  res: VercelLikeRes,
+) {
+  const params = new URLSearchParams({
+    access_token: token,
+    session_token: sessionToken,
+  });
+  const url = `https://api.mapbox.com/search/searchbox/v1/retrieve/${encodeURIComponent(mapboxId)}?${params.toString()}`;
+  const response = await fetch(url);
+  if (!response.ok) {
+    return res.status(response.status).json({ error: 'Falha ao recuperar o lugar no Mapbox Search Box' });
+  }
+
+  const data = (await response.json()) as { features?: SearchFeature[] };
+  const feature = data.features?.[0];
+  const props = feature?.properties;
+  const lng = feature?.geometry?.coordinates?.[0] ?? props?.coordinates?.longitude;
+  const lat = feature?.geometry?.coordinates?.[1] ?? props?.coordinates?.latitude;
+  if (!props?.name || !props.mapbox_id || typeof lng !== 'number' || typeof lat !== 'number') {
+    return res.status(404).json({ error: 'Lugar sem coordenadas' });
+  }
+
+  const texto = textoSugestao([props.name, props.address, props.full_address, props.place_formatted]);
+  if (!termosConferem(q, texto)) {
+    return res.status(422).json({ error: 'O resultado não confere com os termos buscados' });
+  }
+
+  return res.status(200).json({
+    sugestao: {
+      id: props.mapbox_id,
+      titulo: props.name,
+      nome: props.full_address || props.name,
+      contexto: props.place_formatted || props.address || '',
+      cidade: props.context?.place?.name ?? '',
+      coordenadas: [lng, lat],
+      tipo: translateType(props.feature_type),
+      tipoRaw: props.feature_type ?? 'poi',
+    },
+  });
+}
+
+export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
+  const token = mapboxToken();
   if (!token) {
     return res.status(500).json({ error: 'Token do Mapbox não configurado' });
   }
 
-  const types = getParam(req, 'types') || 'place,locality,district,neighborhood,address,poi';
+  const engine = getParam(req, 'engine');
+  const retrieve = getParam(req, 'retrieve')?.trim();
+  const sessionToken = getParam(req, 'session_token')?.trim();
   const proximity = getParam(req, 'proximity');
 
   try {
-    const params = new URLSearchParams({
-      access_token: token,
-      language: 'pt-BR',
-      limit: '6',
-      types,
-      autocomplete: 'true',
-    });
-    if (proximity && /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(proximity)) {
-      params.set('proximity', proximity);
+    if (retrieve || engine === 'searchbox') {
+      if (!sessionTokenValido(sessionToken)) {
+        return res.status(400).json({ error: 'session_token inválido' });
+      }
+      if (retrieve) {
+        const q = getParam(req, 'q')?.trim() ?? '';
+        if (q.length < 2 || q.length > 256) {
+          return res.status(400).json({ error: 'Informe os termos da busca (2 a 256 caracteres)' });
+        }
+        if (retrieve.length > 512) {
+          return res.status(400).json({ error: 'Identificador de lugar inválido' });
+        }
+        return await recuperarSearchBox(retrieve, sessionToken, q, token, res);
+      }
+
+      const q = getParam(req, 'q')?.trim() ?? '';
+      if (q.length < 2) {
+        return res.status(200).json({ sugestoes: [] });
+      }
+      if (q.length > 256) {
+        return res.status(400).json({ error: 'A busca aceita no máximo 256 caracteres' });
+      }
+      return await sugerirSearchBox(q, sessionToken, proximity, token, res);
     }
 
-    const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(q)}.json?${params.toString()}`;
-    const response = await fetch(url);
-    if (!response.ok) {
-      return res.status(response.status).json({ error: 'Falha ao consultar Mapbox Geocoding' });
+    const q = getParam(req, 'q')?.trim();
+    if (!q || q.length < 2) {
+      return res.status(200).json({ sugestoes: [] });
+    }
+    if (q.length > 256) {
+      return res.status(400).json({ error: 'A busca aceita no máximo 256 caracteres' });
     }
 
-    const data = (await response.json()) as { features?: MapboxFeature[] };
-    const sugestoes = (data.features ?? []).map((feature) => {
-      const tipoRaw = feature.place_type?.[0];
-      return {
-        id: feature.id,
-        titulo: feature.text ?? feature.place_name.split(',')[0],
-        nome: feature.place_name,
-        contexto: extractContext(feature),
-        cidade: extractCity(feature),
-        coordenadas: feature.center, // [lng, lat]
-        tipo: translateType(tipoRaw),
-        tipoRaw: tipoRaw ?? 'place',
-      };
-    });
-
-    return res.status(200).json({ sugestoes });
+    const types = getParam(req, 'types') || 'place,locality,district,neighborhood,address,poi';
+    return await buscarGeocoding(q, types, proximity, token, res);
   } catch {
     return res.status(500).json({ error: 'Falha ao buscar sugestões de lugares' });
   }

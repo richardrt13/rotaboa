@@ -92,6 +92,7 @@ async function runDayWorker(payload: {
   cidade: string;
   tempoOrcamentoMin: number;
   horaInicio: string;
+  data?: string;
   retornaOrigem: boolean;
   manterOrdemCurada: boolean;
   pois: POI[];
@@ -479,6 +480,7 @@ export const useRouteStore = create<RouteState>()(
                 cidade: nomeCidade,
                 tempoOrcamentoMin: item.plan.orcamentoMin,
                 horaInicio: item.plan.horaInicio,
+                data: item.plan.data,
                 retornaOrigem,
                 manterOrdemCurada: item.manterOrdemCurada,
                 pois: item.pois,

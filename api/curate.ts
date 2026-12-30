@@ -8,6 +8,8 @@ interface VercelLikeRes {
   json: (body: unknown) => unknown;
 }
 
+import { evalOpeningHoursForDay } from '../src/lib/openingHours';
+
 interface CandidatePOI {
   id: string;
   nome: string;
@@ -19,6 +21,7 @@ interface CandidatePOI {
   tempoVisitaMin: number;
   abre?: string;
   fecha?: string;
+  openingHoursRaw?: string;
   destaque?: number;
   potencialJoia?: boolean;
   iconePrincipal?: boolean;
@@ -129,22 +132,43 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const totalDias = body.totalDiasViagem ?? body.dias.length;
   const evitarSet = new Set(body.idsEvitar ?? []);
 
-  const compactPois = body.pois.slice(0, 80).map((p) => ({
-    id: p.id,
-    nome: p.nome,
-    categoria: p.categoria,
-    grupo: p.grupo,
-    subtipo: p.subtipo,
-    lat: Number(p.lat.toFixed(5)),
-    lng: Number(p.lng.toFixed(5)),
-    visitaSugeridaMin: p.tempoVisitaMin,
-    abre: p.abre ?? null,
-    fecha: p.fecha ?? null,
-    relevancia: p.destaque ?? 0,
-    ...(p.iconePrincipal ? { iconePrincipal: true } : {}),
-    potencialJoia: Boolean(p.potencialJoia),
-    ...(evitarSet.has(p.id) ? { jaUsadoEmDiaAnterior: true } : {}),
-  }));
+  // Avalia abertura/fechamento por dia do roteiro usando opening_hours do OSM.
+  const horariosPorDia = new Map<string, { abre: string; fecha: string }[]>();
+  for (const dia of body.dias) {
+    const lista: { abre: string; fecha: string }[] = [];
+    for (const p of body.pois.slice(0, 80)) {
+      const avaliado =
+        p.openingHoursRaw
+          ? evalOpeningHoursForDay(p.openingHoursRaw, dia.data)
+          : (p.abre && p.fecha ? { abre: p.abre, fecha: p.fecha } : null);
+      lista.push(avaliado ?? { abre: '', fecha: '' });
+    }
+    horariosPorDia.set(dia.data, lista);
+  }
+
+  const primeiroDia = body.dias[0]?.data ?? '';
+  const horariosPrimeiroDia = horariosPorDia.get(primeiroDia) ?? [];
+
+  const compactPois = body.pois.slice(0, 80).map((p, idx) => {
+    const h = horariosPrimeiroDia[idx] ?? { abre: '', fecha: '' };
+    return {
+      id: p.id,
+      nome: p.nome,
+      categoria: p.categoria,
+      grupo: p.grupo,
+      subtipo: p.subtipo,
+      lat: Number(p.lat.toFixed(5)),
+      lng: Number(p.lng.toFixed(5)),
+      visitaSugeridaMin: p.tempoVisitaMin,
+      abre: h.abre || null,
+      fecha: h.fecha || null,
+      openingHoursRaw: p.openingHoursRaw ?? null,
+      relevancia: p.destaque ?? 0,
+      ...(p.iconePrincipal ? { iconePrincipal: true } : {}),
+      potencialJoia: Boolean(p.potencialJoia),
+      ...(evitarSet.has(p.id) ? { jaUsadoEmDiaAnterior: true } : {}),
+    };
+  });
 
   const sistema = `
 Você é um curador local sênior do RotaBoa criando roteiros DIA A DIA coerentes, memoráveis e humanos.

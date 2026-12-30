@@ -1,12 +1,19 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { GlassInput } from '@/components/liquid-glass/glass-input';
+import { termosConferem } from '@/lib/searchTerms';
 import type { SugestaoLugar } from '@/types';
+
+type SugestaoLista = Omit<SugestaoLugar, 'coordenadas'> & {
+  coordenadas?: [number, number];
+};
 
 interface LocationFieldProps {
   label: string;
   value: string;
   placeholder: string;
   types: string;
+  /** Cidade segue no Geocoding v5. Hospedagem usa Search Box (suggest + retrieve). */
+  fonte?: 'geocoding' | 'searchbox';
   proximity?: { lat: number; lng: number } | null;
   onSelect: (sugestao: SugestaoLugar) => void;
   onClear?: () => void;
@@ -19,6 +26,7 @@ export function LocationField({
   value,
   placeholder,
   types,
+  fonte = 'geocoding',
   proximity,
   onSelect,
   onClear,
@@ -27,7 +35,7 @@ export function LocationField({
 }: LocationFieldProps) {
   const fieldId = useId();
   const [query, setQuery] = useState(value);
-  const [sugestoes, setSugestoes] = useState<SugestaoLugar[]>([]);
+  const [sugestoes, setSugestoes] = useState<SugestaoLista[]>([]);
   const [aberta, setAberta] = useState(false);
   const [buscando, setBuscando] = useState(false);
   const [erroBusca, setErroBusca] = useState<string | null>(null);
@@ -35,6 +43,7 @@ export function LocationField({
 
   const userTypedRef = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const sessionRef = useRef(crypto.randomUUID());
 
   const proximityKey = proximity ? `${proximity.lng},${proximity.lat}` : '';
 
@@ -78,7 +87,13 @@ export function LocationField({
       setBuscando(true);
       setErroBusca(null);
       try {
-        const params = new URLSearchParams({ q: texto, types });
+        const params = new URLSearchParams({ q: texto });
+        if (fonte === 'searchbox') {
+          params.set('engine', 'searchbox');
+          params.set('session_token', sessionRef.current);
+        } else {
+          params.set('types', types);
+        }
         if (proximityKey) {
           params.set('proximity', proximityKey);
         }
@@ -88,9 +103,11 @@ export function LocationField({
         if (!resp.ok) {
           throw new Error('Falha ao buscar sugestões.');
         }
-        const dados = (await resp.json()) as { sugestoes?: SugestaoLugar[] };
-        if (!userTypedRef.current) return;
-        const lista = dados.sugestoes ?? [];
+        const dados = (await resp.json()) as { sugestoes?: SugestaoLista[] };
+        if (!userTypedRef.current || texto !== query.trim()) return;
+        const lista = (dados.sugestoes ?? []).filter((s) =>
+          termosConferem(texto, `${s.titulo} ${s.nome} ${s.contexto}`),
+        );
         setSugestoes(lista);
         setIndiceAtivo(lista.length > 0 ? 0 : -1);
         setAberta(true);
@@ -109,15 +126,47 @@ export function LocationField({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [query, types, proximityKey]);
+  }, [query, types, fonte, proximityKey]);
 
-  const confirmarSugestao = (sugestao: SugestaoLugar) => {
+  const confirmarSugestao = async (sugestao: SugestaoLista) => {
     userTypedRef.current = false;
-    setQuery(sugestao.nome);
-    setSugestoes([]);
     setAberta(false);
     setErroBusca(null);
-    onSelect(sugestao);
+
+    if (fonte === 'searchbox') {
+      setBuscando(true);
+      try {
+        const params = new URLSearchParams({
+          retrieve: sugestao.id,
+          session_token: sessionRef.current,
+          q: query.trim(),
+        });
+        const resp = await fetch(`/api/places?${params.toString()}`);
+        const dados = (await resp.json()) as { sugestao?: SugestaoLugar; error?: string };
+        const escolhida = dados.sugestao;
+        const texto = escolhida ? `${escolhida.titulo} ${escolhida.nome} ${escolhida.contexto}` : '';
+        if (!resp.ok || !escolhida || !termosConferem(query.trim(), texto)) {
+          setErroBusca(dados.error || 'Não foi possível confirmar esse lugar.');
+          setAberta(true);
+          return;
+        }
+        sessionRef.current = crypto.randomUUID();
+        setQuery(escolhida.nome);
+        setSugestoes([]);
+        onSelect(escolhida);
+      } catch {
+        setErroBusca('Não foi possível confirmar esse lugar.');
+        setAberta(true);
+      } finally {
+        setBuscando(false);
+      }
+      return;
+    }
+
+    if (!sugestao.coordenadas) return;
+    setQuery(sugestao.nome);
+    setSugestoes([]);
+    onSelect({ ...sugestao, coordenadas: sugestao.coordenadas });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {

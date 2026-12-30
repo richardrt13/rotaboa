@@ -363,7 +363,8 @@ export default function App() {
                     label="Hospedagem ou ponto de partida"
                     value={origem?.nome ?? ''}
                     placeholder="Rua, bairro ou hotel"
-                    types="address,poi,neighborhood,locality,district,postcode,place"
+                    types="poi,address"
+                    fonte="searchbox"
                     proximity={cidade ? { lat: cidade.lat, lng: cidade.lng } : null}
                     onSelect={onSelecionarOrigem}
                     onClear={() => setOrigem(null)}

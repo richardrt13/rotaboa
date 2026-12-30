@@ -35,6 +35,7 @@ interface PoiResult {
   tempoVisitaMin: number;
   abre?: string;
   fecha?: string;
+  openingHoursRaw?: string;
   fonte: 'osm' | 'mapbox';
   destaque: number;
   potencialJoia?: boolean;
@@ -55,6 +56,8 @@ const OVERPASS_ENDPOINTS = [
 ];
 
 const FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+
+import { evalOpeningHoursForDay } from '../src/lib/openingHours';
 
 const ICONIC_SCHEMA = {
   type: 'OBJECT',
@@ -99,19 +102,17 @@ function normalizeName(raw: string): string {
     .trim();
 }
 
-function parseSimpleHours(raw: string | undefined): { abre?: string; fecha?: string } {
+/**
+ * Avalia opening_humbs para uma data de referência (hoje) apenas para
+ * expor abre/fecha iniciais. A avaliação exata por dia do roteiro ocorre
+ * em /api/curate e no routeWorker via evalOpeningHoursForDay.
+ */
+function evalHoursReference(raw: string | undefined): { abre?: string; fecha?: string } {
   if (!raw) return {};
-  if (raw.trim() === '24/7') return { abre: '00:00', fecha: '23:59' };
-  const match = raw.match(/(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/);
-  if (!match) return {};
-  const pad = (t: string) => {
-    const [h, m] = t.split(':');
-    return `${h.padStart(2, '0')}:${m}`;
-  };
-  const abre = pad(match[1]);
-  const fecha = pad(match[2]);
-  if (fecha <= abre) return {};
-  return { abre, fecha };
+  const ref = new Date().toISOString().slice(0, 10);
+  const avaliado = evalOpeningHoursForDay(raw, ref);
+  if (!avaliado) return {};
+  return { abre: avaliado.abre, fecha: avaliado.fecha };
 }
 
 function categorize(tags: Record<string, string>): {
@@ -464,7 +465,8 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       seenNames.add(norm);
 
       const cat = categorize(tags);
-      const { abre, fecha } = parseSimpleHours(tags.opening_hours);
+      const openingHoursRaw = tags.opening_hours ?? undefined;
+      const { abre, fecha } = evalHoursReference(openingHoursRaw);
       const temWiki = Boolean(tags.wikipedia || tags.wikidata);
       const destaque =
         (tags.wikipedia ? 6 : 0) +
@@ -495,6 +497,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
         tempoVisitaMin: cat.tempoVisitaMin,
         abre,
         fecha,
+        openingHoursRaw,
         fonte: 'osm',
         destaque,
         potencialJoia,
