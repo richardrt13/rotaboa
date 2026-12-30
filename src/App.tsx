@@ -294,7 +294,7 @@ export default function App() {
           <GlassCard
             surface="frosted"
             tintAmount="tinted"
-            className={`rb-panel-surface pointer-events-auto flex flex-col max-h-[72vh] sm:max-h-[calc(100vh-32px)] overflow-x-hidden rounded-[26px] p-4 text-zinc-900 ${
+            className={`rb-panel-surface pointer-events-auto flex flex-col min-h-0 max-h-[72vh] sm:max-h-[calc(100vh-32px)] overflow-hidden rounded-[26px] p-4 text-zinc-900 ${
               processando ? 'rb-glass-sheen' : ''
             }`}
           >
@@ -340,14 +340,14 @@ export default function App() {
             </div>
 
             {abaPainel === 'itinerario' && diasOpcoes.length > 1 && (
-              <div className="pb-2 min-w-0 overflow-x-auto rb-no-scrollbar -mx-1 px-1">
+              <div className="pb-2 min-w-0">
                 <GlassTabs<string>
                   aria-label="Selecionar dia da estadia"
                   size="sm"
                   value={String(diaAtivoIdx)}
                   onValueChange={onSelecionarDia}
                   options={diasOpcoes}
-                  className="w-max min-w-full"
+                  className="w-full grid grid-cols-5"
                 />
               </div>
             )}

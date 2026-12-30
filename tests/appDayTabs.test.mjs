@@ -10,6 +10,9 @@ test('day tabs stay outside the scrolling panel and are limited to multi-day iti
   assert.notEqual(tabs, -1);
   assert.ok(tabs < scrollArea);
   assert.match(app, /abaPainel === 'itinerario' && diasOpcoes\.length > 1/);
+  assert.match(app, /max-h-\[72vh\].*overflow-hidden/);
+  assert.match(app, /className="w-full grid grid-cols-5"/);
+  assert.doesNotMatch(app, /aria-label="Selecionar dia da estadia"[\s\S]{0,300}overflow-x-auto/);
 });
 
 test('changing the selected day resets the itinerary scroll position', () => {
