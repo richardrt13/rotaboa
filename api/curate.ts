@@ -1,6 +1,9 @@
+import { ipRateLimit, clientIp, validateBodySize } from './lib/ipRateLimit';
+
 interface VercelLikeReq {
   method?: string;
   body?: unknown;
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 interface VercelLikeRes {
@@ -115,9 +118,18 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
     return res.status(405).json({ error: 'Método não permitido. Use POST.' });
   }
 
-  const key = process.env.VITE_GOOGLE_GEMINI || process.env.GEMINI_API_KEY;
+  const ip = clientIp(req);
+  const limit = ipRateLimit(ip);
+  if (!limit.allowed) {
+    return res.status(429).json({
+      error: 'Muitas requisições. Tente novamente mais tarde.',
+      resetInSec: limit.resetInSec,
+    });
+  }
+
+  const key = process.env.GEMINI_API_KEY || process.env.VITE_GOOGLE_GEMINI;
   if (!key) {
-    return res.status(500).json({ error: 'Chave VITE_GOOGLE_GEMINI não configurada' });
+    return res.status(500).json({ error: 'Chave GEMINI_API_KEY não configurada' });
   }
 
   const body = (req.body ?? {}) as CurateBody;
@@ -126,6 +138,11 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
   if (!Array.isArray(body.dias) || body.dias.length === 0) {
     return res.status(400).json({ error: 'Lista de dias vazia' });
+  }
+
+  const sizeCheck = validateBodySize(body, 200 * 1024);
+  if (!sizeCheck.ok) {
+    return res.status(400).json({ error: sizeCheck.error });
   }
 
   const validIds = new Set(body.pois.map((p) => p.id));

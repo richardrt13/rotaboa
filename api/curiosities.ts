@@ -1,6 +1,9 @@
+import { ipRateLimit, clientIp, validateBodySize } from './lib/ipRateLimit';
+
 interface VercelLikeReq {
   method?: string;
   body?: unknown;
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 interface VercelLikeRes {
@@ -43,15 +46,29 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
     return res.status(405).json({ error: 'Método não permitido. Use POST.' });
   }
 
-  const key = process.env.VITE_GOOGLE_GEMINI || process.env.GEMINI_API_KEY;
+  const ip = clientIp(req);
+  const limit = ipRateLimit(ip);
+  if (!limit.allowed) {
+    return res.status(429).json({
+      error: 'Muitas requisições. Tente novamente mais tarde.',
+      resetInSec: limit.resetInSec,
+    });
+  }
+
+  const key = process.env.GEMINI_API_KEY || process.env.VITE_GOOGLE_GEMINI;
   if (!key) {
-    return res.status(500).json({ error: 'Chave VITE_GOOGLE_GEMINI não configurada' });
+    return res.status(500).json({ error: 'Chave GEMINI_API_KEY não configurada' });
   }
 
   const body = (req.body ?? {}) as CuriositiesBody;
   const cidade = String(body.cidade ?? '').trim();
   if (!cidade) {
     return res.status(400).json({ error: 'Cidade é obrigatória' });
+  }
+
+  const sizeCheck = validateBodySize(body, 10 * 1024);
+  if (!sizeCheck.ok) {
+    return res.status(400).json({ error: sizeCheck.error });
   }
 
   const prompt = `Escreva exatamente 5 curiosidades fascinantes, verdadeiras e pouco óbvias sobre ${cidade} (arquitetura, história, cultura, gastronomia local ou geografia urbana).

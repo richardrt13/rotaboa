@@ -1,5 +1,8 @@
+import { ipRateLimit, clientIp } from './lib/ipRateLimit';
+
 interface VercelLikeReq {
   query: Record<string, string | string[] | undefined>;
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 interface VercelLikeRes {
@@ -254,7 +257,7 @@ async function fetchOverpass(query: string): Promise<OverpassElement[]> {
 }
 
 async function fetchIconicSeeds(cidade: string, dias: number): Promise<IconicSeed[]> {
-  const key = process.env.VITE_GOOGLE_GEMINI || process.env.GEMINI_API_KEY;
+  const key = process.env.GEMINI_API_KEY || process.env.VITE_GOOGLE_GEMINI;
   if (!key || !cidade) return [];
 
   const targetCount = dias >= 6 ? 18 : dias >= 3 ? 14 : 10;
@@ -505,6 +508,15 @@ function scorePoi(p: PoiResult, originLat: number, originLng: number): number {
 }
 
 export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
+  const ip = clientIp(req);
+  const limit = ipRateLimit(ip);
+  if (!limit.allowed) {
+    return res.status(429).json({
+      error: 'Muitas requisições. Tente novamente mais tarde.',
+      resetInSec: limit.resetInSec,
+    });
+  }
+
   const latStr = getParam(req, 'lat');
   const lngStr = getParam(req, 'lng');
   const cidade = getParam(req, 'cidade')?.trim() ?? '';
