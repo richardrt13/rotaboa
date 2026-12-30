@@ -83,6 +83,11 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   if (pairs.length < 2) {
     return res.status(400).json({ error: 'Informe ao menos dois pontos' });
   }
+  if (pairs.length > 25) {
+    return res.status(400).json({
+      error: `Roteiro com ${pairs.length} pontos excede o limite de 25 waypoints do Mapbox Directions. Reduza o número de paradas por dia ou divida em dias menores.`,
+    });
+  }
 
   const token = process.env.VITE_MAPBOX_ACCESS_TOKEN || process.env.MAPBOX_ACCESS_TOKEN;
   if (!token) {

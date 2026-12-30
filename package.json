@@ -20,6 +20,7 @@
     "clsx": "^2.1.1",
     "lucide-react": "^0.458.0",
     "mapbox-gl": "^3.1.0",
+    "opening_hours": "^3.17.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-hook-form": "^7.94.0",

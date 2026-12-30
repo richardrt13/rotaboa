@@ -1,5 +1,8 @@
+import { ipRateLimit, clientIp } from './lib/ipRateLimit';
+
 interface VercelLikeReq {
   query: Record<string, string | string[] | undefined>;
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 interface VercelLikeRes {
@@ -35,6 +38,7 @@ interface PoiResult {
   tempoVisitaMin: number;
   abre?: string;
   fecha?: string;
+  openingHoursRaw?: string;
   fonte: 'osm' | 'mapbox';
   destaque: number;
   potencialJoia?: boolean;
@@ -55,6 +59,8 @@ const OVERPASS_ENDPOINTS = [
 ];
 
 const FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+
+import { evalOpeningHoursForDay } from '../src/lib/openingHours';
 
 const ICONIC_SCHEMA = {
   type: 'OBJECT',
@@ -99,19 +105,17 @@ function normalizeName(raw: string): string {
     .trim();
 }
 
-function parseSimpleHours(raw: string | undefined): { abre?: string; fecha?: string } {
+/**
+ * Avalia opening_humbs para uma data de referência (hoje) apenas para
+ * expor abre/fecha iniciais. A avaliação exata por dia do roteiro ocorre
+ * em /api/curate e no routeWorker via evalOpeningHoursForDay.
+ */
+function evalHoursReference(raw: string | undefined): { abre?: string; fecha?: string } {
   if (!raw) return {};
-  if (raw.trim() === '24/7') return { abre: '00:00', fecha: '23:59' };
-  const match = raw.match(/(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/);
-  if (!match) return {};
-  const pad = (t: string) => {
-    const [h, m] = t.split(':');
-    return `${h.padStart(2, '0')}:${m}`;
-  };
-  const abre = pad(match[1]);
-  const fecha = pad(match[2]);
-  if (fecha <= abre) return {};
-  return { abre, fecha };
+  const ref = new Date().toISOString().slice(0, 10);
+  const avaliado = evalOpeningHoursForDay(raw, ref);
+  if (!avaliado) return {};
+  return { abre: avaliado.abre, fecha: avaliado.fecha };
 }
 
 function categorize(tags: Record<string, string>): {
@@ -120,6 +124,10 @@ function categorize(tags: Record<string, string>): {
   grupo: 'atracao' | 'gastronomia';
   tempoVisitaMin: number;
 } {
+  if (tags.natural === 'beach') {
+    return { categoria: 'Praia', subtipo: 'praia', grupo: 'atracao', tempoVisitaMin: 70 };
+  }
+
   const amenity = tags.amenity ?? '';
   if (['restaurant', 'cafe', 'bakery', 'bar', 'pub', 'ice_cream'].includes(amenity)) {
     switch (amenity) {
@@ -154,7 +162,9 @@ function categorize(tags: Record<string, string>): {
   if (tourism === 'aquarium' || tourism === 'zoo') {
     return { categoria: tourism === 'zoo' ? 'Zoológico' : 'Aquário', subtipo: tourism, grupo: 'atracao', tempoVisitaMin: 75 };
   }
-  if (tags.leisure === 'park') return { categoria: 'Parque', subtipo: 'parque', grupo: 'atracao', tempoVisitaMin: 50 };
+  if (tags.leisure === 'park') {
+    return { categoria: 'Parque', subtipo: 'parque', grupo: 'atracao', tempoVisitaMin: 50 };
+  }
   if (tourism === 'attraction') return { categoria: 'Atração', subtipo: 'atracao', grupo: 'atracao', tempoVisitaMin: 45 };
   if (historic === 'monument' || historic === 'memorial') {
     return { categoria: 'Monumento', subtipo: historic, grupo: 'atracao', tempoVisitaMin: 25 };
@@ -175,26 +185,54 @@ function buildAddress(tags: Record<string, string>): string {
   return '';
 }
 
-function buildOverpassQuery(lat: number, lng: number, radiusM: number, limit: number): string {
+const ATR_OUT_LIMIT = 600;
+const FOOD_OUT_LIMIT = 400;
+const FOOD_AMENITIES = new Set(['restaurant', 'cafe', 'bakery', 'bar', 'pub', 'ice_cream']);
+
+function buildOverpassQuery(lat: number, lng: number, radiusM: number): string {
   const foodRadius = Math.min(8500, Math.round(radiusM * 0.78));
+  // Dois conjuntos com limite próprio. Um único `out` ordena por id e corta
+  // o resto: nós de comida enchiam a cota antes das vias (museus em área).
+  // https://wiki.openstreetmap.org/wiki/Overpass_API/Overpass_QL
   return `
-    [out:json][timeout:14];
+    [out:json][timeout:25];
     (
       nwr["tourism"~"^(attraction|museum|viewpoint|gallery|aquarium|zoo)$"]["name"](around:${radiusM},${lat},${lng});
       nwr["historic"~"^(monument|memorial|castle|ruins|fort)$"]["name"](around:${radiusM},${lat},${lng});
       nwr["amenity"="marketplace"]["name"](around:${radiusM},${lat},${lng});
-      nwr["leisure"="park"]["wikipedia"](around:${radiusM},${lat},${lng});
+      nwr["leisure"="park"]["name"]["wikipedia"](around:${radiusM},${lat},${lng});
+      nwr["leisure"="park"]["name"]["wikidata"](around:${radiusM},${lat},${lng});
+      nwr["natural"="beach"]["name"](around:${radiusM},${lat},${lng});
+    )->.atr;
+    (
       nwr["amenity"~"^(restaurant|cafe|bakery|bar|pub|ice_cream)$"]["name"](around:${foodRadius},${lat},${lng});
-    );
-    out center ${limit};
+    )->.food;
+    .atr out center ${ATR_OUT_LIMIT};
+    .food out center ${FOOD_OUT_LIMIT};
   `.trim();
+}
+
+function logOverpassLimits(elements: OverpassElement[]): void {
+  let atr = 0;
+  let food = 0;
+  for (const el of elements) {
+    const amenity = el.tags?.amenity ?? '';
+    if (FOOD_AMENITIES.has(amenity)) food += 1;
+    else atr += 1;
+  }
+  if (atr >= ATR_OUT_LIMIT) {
+    console.warn(`[pois] limite Overpass de atrações atingido (${ATR_OUT_LIMIT})`);
+  }
+  if (food >= FOOD_OUT_LIMIT) {
+    console.warn(`[pois] limite Overpass de comida atingido (${FOOD_OUT_LIMIT})`);
+  }
 }
 
 async function fetchOverpass(query: string): Promise<OverpassElement[]> {
   for (const endpoint of OVERPASS_ENDPOINTS) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 13000);
+      const timer = setTimeout(() => controller.abort(), 28000);
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -219,7 +257,7 @@ async function fetchOverpass(query: string): Promise<OverpassElement[]> {
 }
 
 async function fetchIconicSeeds(cidade: string, dias: number): Promise<IconicSeed[]> {
-  const key = process.env.VITE_GOOGLE_GEMINI || process.env.GEMINI_API_KEY;
+  const key = process.env.GEMINI_API_KEY || process.env.VITE_GOOGLE_GEMINI;
   if (!key || !cidade) return [];
 
   const targetCount = dias >= 6 ? 18 : dias >= 3 ? 14 : 10;
@@ -267,12 +305,39 @@ Para cada item informe:
   return [];
 }
 
+import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './lib/nominatimCache';
+
 async function geocodeNominatim(
   seed: IconicSeed,
   cidade: string,
   centerLat: number,
   centerLng: number,
 ): Promise<PoiResult | null> {
+  const cacheKey = `${normalizeName(seed.nome)}|${normalizeName(cidade)}`;
+  const cached = nominatimCacheGet(cacheKey);
+  if (cached) {
+    const lat = cached.lat;
+    const lng = cached.lon;
+    if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
+    const addrParts = (cached.display_name ?? '').split(',').map((s) => s.trim()).slice(1, 3).join(', ');
+    const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
+    return {
+      id: `icon-${cached.lat}-${cached.lon}`,
+      nome: seed.nome.trim(),
+      categoria: seed.categoria.trim() || (grupo === 'gastronomia' ? 'Restaurante' : 'Atração'),
+      subtipo: cached.type || 'icone',
+      grupo,
+      lat,
+      lng,
+      endereco: addrParts,
+      tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
+      fonte: 'osm',
+      destaque: 25,
+      potencialJoia: false,
+      iconePrincipal: true,
+    };
+  }
+
   const latDelta = 0.25; // ~28km
   const lngDelta = 0.32;
   const viewbox = [
@@ -293,12 +358,14 @@ async function geocodeNominatim(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const resp = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
-      headers: {
-        'User-Agent': 'RotaBoa/1.0 (+https://rotaboa.app)',
-        Accept: 'application/json',
-      },
-      signal: controller.signal,
+    const resp = await nominatimRateLimited(async () => {
+      return fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+        headers: {
+          'User-Agent': 'RotaBoa/1.0 (+https://rotaboa-rust.vercel.app)',
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
     });
     clearTimeout(timer);
     if (!resp.ok) return null;
@@ -315,6 +382,8 @@ async function geocodeNominatim(
     const lng = Number(item.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
     if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
+
+    nominatimCacheSet(cacheKey, { lat, lon, display_name: item.display_name ?? '', type: item.type ?? '' });
 
     const addrParts = (item.display_name ?? '').split(',').map((s) => s.trim()).slice(1, 3).join(', ');
     const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
@@ -340,30 +409,96 @@ async function geocodeNominatim(
   }
 }
 
+function matchIconWithOverpass(
+  seed: IconicSeed,
+  elements: OverpassElement[],
+): { lat: number; lng: number; display_name: string; type: string } | null {
+  const seedNorm = normalizeName(seed.nome);
+  if (!seedNorm) return null;
+
+  let best: { el: OverpassElement; dist: number } | null = null;
+  for (const el of elements) {
+    const tags = el.tags ?? {};
+    const nome = tags.name?.trim();
+    if (!nome) continue;
+    const elNorm = normalizeName(nome);
+    // Match exato ou contido
+    if (elNorm === seedNorm || elNorm.includes(seedNorm) || seedNorm.includes(elNorm)) {
+      const elLat = el.lat ?? el.center?.lat;
+      const elLng = el.lon ?? el.center?.lon;
+      if (typeof elLat !== 'number' || typeof elLng !== 'number') continue;
+      const dist = haversineM(0, 0, elLat, elLng); // distancia dummy, so para ordenacao
+      if (!best || dist < best.dist) {
+        best = { el, dist };
+      }
+    }
+  }
+  if (!best) return null;
+  const el = best.el;
+  const tags = el.tags ?? {};
+  return {
+    lat: el.lat ?? el.center!.lat,
+    lng: el.lon ?? el.center!.lon,
+    display_name: tags.name ?? '',
+    type: tags.type ?? 'osm_match',
+  };
+}
+
 async function resolveIconicPois(
   cidade: string,
   centerLat: number,
   centerLng: number,
   dias: number,
+  elements: OverpassElement[],
 ): Promise<PoiResult[]> {
   const seeds = await fetchIconicSeeds(cidade, dias);
   if (seeds.length === 0) return [];
 
-  // Pequenos lotes paralelos para ser rápido sem sobrecarregar o Nominatim
   const results: PoiResult[] = [];
-  const batchSize = 3;
-  for (let i = 0; i < seeds.length; i += batchSize) {
-    const batch = seeds.slice(i, i + batchSize);
-    const settled = await Promise.all(
-      batch.map((seed) => geocodeNominatim(seed, cidade, centerLat, centerLng)),
-    );
-    for (const r of settled) {
-      if (r) results.push(r);
+  const notFound: string[] = [];
+
+  // 1) Primeiro tenta casar com o resultado do Overpass pelo nome (sem gastar requisicao Nominatim)
+  for (const seed of seeds) {
+    const match = matchIconWithOverpass(seed, elements);
+    if (match) {
+      const lat = match.lat;
+      const lng = match.lng;
+      if (haversineM(centerLat, centerLng, lat, lng) > 25000) {
+        notFound.push(`${seed.nome} (fora do raio)`);
+        continue;
+      }
+      const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
+      results.push({
+        id: `icon-osm-${normalizeName(seed.nome)}`,
+        nome: seed.nome.trim(),
+        categoria: seed.categoria.trim() || (grupo === 'gastronomia' ? 'Restaurante' : 'Atração'),
+        subtipo: match.type || 'icone',
+        grupo,
+        lat,
+        lng,
+        endereco: '',
+        tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
+        fonte: 'osm',
+        destaque: 25,
+        potencialJoia: false,
+        iconePrincipal: true,
+      });
+      continue;
     }
-    if (i + batchSize < seeds.length) {
-      await new Promise((r) => setTimeout(r, 120));
+
+    // 2) Nao achou no Overpass: geocodifica via Nominatim (com cache e rate limit)
+    const geo = await geocodeNominatim(seed, cidade, centerLat, centerLng);
+    if (geo) {
+      results.push(geo);
+    } else {
+      notFound.push(seed.nome);
     }
   }
+
+  if (notFound.length > 0) {
+    console.warn(`[pois] ícones do Gemini não resolvidos via Overpass/Nominatim: ${notFound.join(', ')}`);
+  }
+
   return results;
 }
 
@@ -373,6 +508,15 @@ function scorePoi(p: PoiResult, originLat: number, originLng: number): number {
 }
 
 export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
+  const ip = clientIp(req);
+  const limit = ipRateLimit(ip);
+  if (!limit.allowed) {
+    return res.status(429).json({
+      error: 'Muitas requisições. Tente novamente mais tarde.',
+      resetInSec: limit.resetInSec,
+    });
+  }
+
   const latStr = getParam(req, 'lat');
   const lngStr = getParam(req, 'lng');
   const cidade = getParam(req, 'cidade')?.trim() ?? '';
@@ -388,13 +532,14 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   try {
-    const outLimit = diasParam >= 8 ? 420 : diasParam >= 4 ? 320 : 240;
+    // Overpass primeiro: necessario para pré-match de ícones pelo nome antes do Nominatim
+    const elements = await fetchOverpass(buildOverpassQuery(lat, lng, radiusM));
+    logOverpassLimits(elements);
 
-    // Roda em paralelo: âncoras icônicas (Gemini + Nominatim) + pool amplo Overpass (gastronomia e joias)
-    const [icones, elements] = await Promise.all([
-      cidade ? resolveIconicPois(cidade, lat, lng, diasParam) : Promise.resolve([]),
-      fetchOverpass(buildOverpassQuery(lat, lng, radiusM, outLimit)),
-    ]);
+    // Âncoras icônicas: casa com Overpass pelo nome; geocodifica só o que faltar (Nominatim com cache + 1 req/s)
+    const icones = cidade
+      ? await resolveIconicPois(cidade, lat, lng, diasParam, elements)
+      : [];
 
     const seenNames = new Set<string>();
     const mergedIcones: PoiResult[] = [];
@@ -431,7 +576,8 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       seenNames.add(norm);
 
       const cat = categorize(tags);
-      const { abre, fecha } = parseSimpleHours(tags.opening_hours);
+      const openingHoursRaw = tags.opening_hours ?? undefined;
+      const { abre, fecha } = evalHoursReference(openingHoursRaw);
       const temWiki = Boolean(tags.wikipedia || tags.wikidata);
       const destaque =
         (tags.wikipedia ? 6 : 0) +
@@ -462,6 +608,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
         tempoVisitaMin: cat.tempoVisitaMin,
         abre,
         fecha,
+        openingHoursRaw,
         fonte: 'osm',
         destaque,
         potencialJoia,

@@ -54,7 +54,6 @@ interface RouteState {
   diaAtivoIdx: number;
   resultadoAlgoritmo: ResultadoRota | null;
   faseAnimacao: FaseAnimacao;
-  velocidadeAnimacao: number;
   animacaoToken: number;
 
   setCidade: (cidade: CidadeSelecionada | null) => void;
@@ -67,7 +66,6 @@ interface RouteState {
   setPreferencia: (valor: string) => void;
   setParadaFocadaId: (id: string | null) => void;
   setFaseAnimacao: (fase: FaseAnimacao) => void;
-  setVelocidadeAnimacao: (v: number) => void;
   selecionarDia: (idx: number) => void;
   repetirAnimacao: () => void;
   gerarRoteiro: () => Promise<boolean>;
@@ -92,6 +90,7 @@ async function runDayWorker(payload: {
   cidade: string;
   tempoOrcamentoMin: number;
   horaInicio: string;
+  data?: string;
   retornaOrigem: boolean;
   manterOrdemCurada: boolean;
   pois: POI[];
@@ -141,7 +140,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
 
   try {
     const coords = diaBase.polyline.map((c) => `${c.lng},${c.lat}`).join(';');
-    const dirParams = new URLSearchParams({ coords, meio: 'carro' });
+    const dirParams = new URLSearchParams({ coords });
     const dirRes = await fetch(`/api/route?${dirParams.toString()}`);
     if (!dirRes.ok) return { ...diaBase, trechos: fallbackTrechos };
 
@@ -218,6 +217,7 @@ export const useRouteStore = create<RouteState>()(
       horaPartida: defaults.horaPartida,
       retornaOrigem: true,
       preferencia: '',
+      meio: 'carro',
 
       pois: [],
       paradaFocadaId: null,
@@ -231,7 +231,6 @@ export const useRouteStore = create<RouteState>()(
       diaAtivoIdx: 0,
       resultadoAlgoritmo: null,
       faseAnimacao: 'parado',
-      velocidadeAnimacao: 2,
       animacaoToken: 0,
 
       setCidade: (cidade) => set({ cidade }),
@@ -244,7 +243,6 @@ export const useRouteStore = create<RouteState>()(
       setPreferencia: (preferencia) => set({ preferencia }),
       setParadaFocadaId: (paradaFocadaId) => set({ paradaFocadaId }),
       setFaseAnimacao: (faseAnimacao) => set({ faseAnimacao }),
-      setVelocidadeAnimacao: (velocidadeAnimacao) => set({ velocidadeAnimacao }),
 
       selecionarDia: (idx) => {
         const { resultadoViagem } = get();
@@ -479,6 +477,7 @@ export const useRouteStore = create<RouteState>()(
                 cidade: nomeCidade,
                 tempoOrcamentoMin: item.plan.orcamentoMin,
                 horaInicio: item.plan.horaInicio,
+                data: item.plan.data,
                 retornaOrigem,
                 manterOrdemCurada: item.manterOrdemCurada,
                 pois: item.pois,

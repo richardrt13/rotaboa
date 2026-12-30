@@ -1,3 +1,5 @@
+import { evalOpeningHoursForDay } from '@/lib/openingHours';
+
 interface POI {
   id: string;
   nome: string;
@@ -10,6 +12,7 @@ interface POI {
   tempoVisitaMin: number;
   abre?: string;
   fecha?: string;
+  openingHoursRaw?: string;
   fonte?: 'osm' | 'mapbox';
   destaque?: number;
   papel?: string;
@@ -23,6 +26,7 @@ interface AlgoritmoEntrada {
   meio: string;
   tempoOrcamentoMin: number;
   horaInicio: string;
+  data?: string;
   maxParadas?: number;
   retornaOrigem?: boolean;
   manterOrdemCurada?: boolean;
@@ -153,18 +157,26 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
     poi?: POI;
   }
 
+  const dataRef = entrada.data ?? new Date().toISOString().slice(0, 10);
+
   const pontos: Ponto[] = [
     { id: raizId, lat: origem.lat, lng: origem.lng, tempoVisitaMin: 0, destaque: 0 },
-    ...pois.map((p) => ({
-      id: p.id,
-      lat: p.lat,
-      lng: p.lng,
-      tempoVisitaMin: Math.max(15, p.tempoVisitaMin || 35),
-      abreMin: parseHHMM(p.abre),
-      fechaMin: parseHHMM(p.fecha),
-      destaque: p.destaque ?? 0,
-      poi: p,
-    })),
+    ...pois.map((p) => {
+      const horariosDoDia =
+        p.openingHoursRaw
+          ? evalOpeningHoursForDay(p.openingHoursRaw, dataRef)
+          : (p.abre && p.fecha ? { abre: p.abre, fecha: p.fecha } : null);
+      return {
+        id: p.id,
+        lat: p.lat,
+        lng: p.lng,
+        tempoVisitaMin: Math.max(15, p.tempoVisitaMin || 35),
+        abreMin: parseHHMM(horariosDoDia?.abre ?? p.abre),
+        fechaMin: parseHHMM(horariosDoDia?.fecha ?? p.fecha),
+        destaque: p.destaque ?? 0,
+        poi: p,
+      };
+    }),
   ];
 
   const n = pontos.length;

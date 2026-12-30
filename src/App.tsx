@@ -53,7 +53,6 @@ export default function App() {
     diaAtivoIdx,
     resultadoAlgoritmo,
     faseAnimacao,
-    velocidadeAnimacao,
     setCidade,
     setOrigem,
     setDataChegada,
@@ -63,7 +62,6 @@ export default function App() {
     setRetornaOrigem,
     setPreferencia,
     setParadaFocadaId,
-    setVelocidadeAnimacao,
     selecionarDia,
     repetirAnimacao,
     gerarRoteiro,
@@ -236,17 +234,6 @@ export default function App() {
                     Restaurar
                   </GlassButton>
                 )}
-                <GlassTabs<'1' | '2' | '4'>
-                  aria-label="Velocidade da animação"
-                  size="sm"
-                  value={String(velocidadeAnimacao) as '1' | '2' | '4'}
-                  onValueChange={(v) => setVelocidadeAnimacao(Number(v))}
-                  options={[
-                    { value: '1', label: '1x' },
-                    { value: '2', label: '2x' },
-                    { value: '4', label: '4x' },
-                  ]}
-                />
                 <GlassButton
                   size="sm"
                   onClick={repetirAnimacao}
@@ -363,7 +350,8 @@ export default function App() {
                     label="Hospedagem ou ponto de partida"
                     value={origem?.nome ?? ''}
                     placeholder="Rua, bairro ou hotel"
-                    types="address,poi,neighborhood,locality,district,postcode,place"
+                    types="poi,address"
+                    fonte="searchbox"
                     proximity={cidade ? { lat: cidade.lat, lng: cidade.lng } : null}
                     onSelect={onSelecionarOrigem}
                     onClear={() => setOrigem(null)}
@@ -477,6 +465,8 @@ export default function App() {
                       color="#18181b"
                     />
                   </div>
+
+
 
                   <div className="pt-1 space-y-1.5">
                     <GlassActionButton
