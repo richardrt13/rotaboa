@@ -61,6 +61,7 @@ const OVERPASS_ENDPOINTS = [
 const FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
 import { evalOpeningHoursForDay } from '../src/lib/openingHours';
+import { matchIconWithOverpass } from '../src/lib/iconicOverpassMatch';
 
 const ICONIC_SCHEMA = {
   type: 'OBJECT',
@@ -313,7 +314,7 @@ async function geocodeNominatim(
   centerLat: number,
   centerLng: number,
 ): Promise<PoiResult | null> {
-  const cacheKey = `${normalizeName(seed.nome)}|${normalizeName(cidade)}`;
+  const cacheKey = `v2|${normalizeName(seed.nome)}|${normalizeName(cidade)}`;
   const cached = nominatimCacheGet(cacheKey);
   if (cached) {
     const lat = cached.lat;
@@ -409,41 +410,6 @@ async function geocodeNominatim(
   }
 }
 
-function matchIconWithOverpass(
-  seed: IconicSeed,
-  elements: OverpassElement[],
-): { lat: number; lng: number; display_name: string; type: string } | null {
-  const seedNorm = normalizeName(seed.nome);
-  if (!seedNorm) return null;
-
-  let best: { el: OverpassElement; dist: number } | null = null;
-  for (const el of elements) {
-    const tags = el.tags ?? {};
-    const nome = tags.name?.trim();
-    if (!nome) continue;
-    const elNorm = normalizeName(nome);
-    // Match exato ou contido
-    if (elNorm === seedNorm || elNorm.includes(seedNorm) || seedNorm.includes(elNorm)) {
-      const elLat = el.lat ?? el.center?.lat;
-      const elLng = el.lon ?? el.center?.lon;
-      if (typeof elLat !== 'number' || typeof elLng !== 'number') continue;
-      const dist = haversineM(0, 0, elLat, elLng); // distancia dummy, so para ordenacao
-      if (!best || dist < best.dist) {
-        best = { el, dist };
-      }
-    }
-  }
-  if (!best) return null;
-  const el = best.el;
-  const tags = el.tags ?? {};
-  return {
-    lat: el.lat ?? el.center!.lat,
-    lng: el.lon ?? el.center!.lon,
-    display_name: tags.name ?? '',
-    type: tags.type ?? 'osm_match',
-  };
-}
-
 async function resolveIconicPois(
   cidade: string,
   centerLat: number,
@@ -459,31 +425,31 @@ async function resolveIconicPois(
 
   // 1) Primeiro tenta casar com o resultado do Overpass pelo nome (sem gastar requisicao Nominatim)
   for (const seed of seeds) {
-    const match = matchIconWithOverpass(seed, elements);
+    const match = matchIconWithOverpass(seed, elements, centerLat, centerLng);
     if (match) {
       const lat = match.lat;
       const lng = match.lng;
       if (haversineM(centerLat, centerLng, lat, lng) > 25000) {
-        notFound.push(`${seed.nome} (fora do raio)`);
+        // Descarte o match distante e tente o geocodificador abaixo.
+      } else {
+        const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
+        results.push({
+          id: `icon-osm-${normalizeName(seed.nome)}`,
+          nome: seed.nome.trim(),
+          categoria: seed.categoria.trim() || (grupo === 'gastronomia' ? 'Restaurante' : 'Atração'),
+          subtipo: match.type || 'icone',
+          grupo,
+          lat,
+          lng,
+          endereco: '',
+          tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
+          fonte: 'osm',
+          destaque: 25,
+          potencialJoia: false,
+          iconePrincipal: true,
+        });
         continue;
       }
-      const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
-      results.push({
-        id: `icon-osm-${normalizeName(seed.nome)}`,
-        nome: seed.nome.trim(),
-        categoria: seed.categoria.trim() || (grupo === 'gastronomia' ? 'Restaurante' : 'Atração'),
-        subtipo: match.type || 'icone',
-        grupo,
-        lat,
-        lng,
-        endereco: '',
-        tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
-        fonte: 'osm',
-        destaque: 25,
-        potencialJoia: false,
-        iconePrincipal: true,
-      });
-      continue;
     }
 
     // 2) Nao achou no Overpass: geocodifica via Nominatim (com cache e rate limit)
