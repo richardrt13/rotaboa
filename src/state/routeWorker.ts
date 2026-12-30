@@ -17,6 +17,7 @@ interface POI {
   estado?: string;
   refeicao?: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
   conferirHorarioFeriado?: boolean;
+  inicioSugeridoMin?: number;
   fonte?: 'osm' | 'mapbox';
   destaque?: number;
   papel?: string;
@@ -71,6 +72,9 @@ interface ParadaComHorario {
   isHiddenGem?: boolean;
   refeicao?: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
   conferirHorarioFeriado?: boolean;
+  openingHoursRaw?: string;
+  pais?: string;
+  estado?: string;
 }
 
 function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -355,6 +359,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
   }
 
   const paradasComHorario: ParadaComHorario[] = [];
+  const tempoLivre: Array<{ inicioMin: number; fimMin: number }> = [];
   let cursorMin = tempoInicioMin;
   let prevIdx = 0;
   let distanciaTotalM = 0;
@@ -371,6 +376,8 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
     const mealWindows: Record<string, [number, number]> = { almoco: [690, 840], cafe: [900, 1020], jantar: [1110, 1230] };
     const meal = poi.refeicao && poi.refeicao !== 'nenhuma' ? mealWindows[poi.refeicao] : undefined;
     if (meal) chegadaEfetiva = Math.max(chegadaEfetiva, meal[0]);
+    if (poi.inicioSugeridoMin !== undefined) chegadaEfetiva = Math.max(chegadaEfetiva, poi.inicioSugeridoMin);
+    if (chegadaEfetiva - chegadaBruta > 45) tempoLivre.push({ inicioMin: chegadaBruta, fimMin: chegadaEfetiva });
     const saida = chegadaEfetiva + ponto.tempoVisitaMin;
 
     distanciaTotalM += dist;
@@ -400,6 +407,9 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
       isHiddenGem: poi.isHiddenGem,
       refeicao: poi.refeicao ?? 'nenhuma',
       conferirHorarioFeriado: poi.openingHoursRaw ? evalOpeningHoursForDay(poi.openingHoursRaw, dataRef, poi.pais ?? 'BR', poi.estado ?? '').feriado : false,
+      openingHoursRaw: poi.openingHoursRaw,
+      pais: poi.pais,
+      estado: poi.estado,
     });
 
     cursorMin = saida;
@@ -434,6 +444,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
     polyline,
     rotaViaria: null,
     paradasComHorario,
+    tempoLivre,
     fontePois: (pois[0]?.fonte ?? 'osm') as 'osm' | 'mapbox',
     fonteTrajeto: 'estimativa_linear' as const,
   };
