@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Clock,
   LocateFixed,
@@ -74,6 +74,7 @@ export default function App() {
   const [gpsErro, setGpsErro] = useState<string | null>(null);
   const [actionResetKey, setActionResetKey] = useState(0);
   const [segundosPensando, setSegundosPensando] = useState(0);
+  const conteudoPainelRef = useRef<HTMLDivElement>(null);
 
   const processando =
     algoritmoStatus === 'buscando_pois' ||
@@ -180,6 +181,11 @@ export default function App() {
     reiniciar();
     setActionResetKey((k) => k + 1);
     setAbaPainel('planejar');
+  };
+
+  const onSelecionarDia = (valor: string) => {
+    selecionarDia(Number(valor));
+    conteudoPainelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const etapaTexto =
@@ -333,7 +339,23 @@ export default function App() {
               />
             </div>
 
-            <div className="flex-1 min-h-0 min-w-0 overflow-x-hidden overflow-y-auto rb-no-scrollbar">
+            {abaPainel === 'itinerario' && diasOpcoes.length > 1 && (
+              <div className="pb-2 min-w-0 overflow-x-auto rb-no-scrollbar -mx-1 px-1">
+                <GlassTabs<string>
+                  aria-label="Selecionar dia da estadia"
+                  size="sm"
+                  value={String(diaAtivoIdx)}
+                  onValueChange={onSelecionarDia}
+                  options={diasOpcoes}
+                  className="w-max min-w-full"
+                />
+              </div>
+            )}
+
+            <div
+              ref={conteudoPainelRef}
+              className="flex-1 min-h-0 min-w-0 overflow-x-hidden overflow-y-auto rb-no-scrollbar"
+            >
               {abaPainel === 'planejar' ? (
                 <div className="space-y-2.5 min-w-0">
                   <LocationField
@@ -509,20 +531,6 @@ export default function App() {
                       </p>
                     )}
                   </div>
-
-                  {/* Seletor de dias */}
-                  {diasOpcoes.length > 1 && (
-                    <div className="overflow-x-auto rb-no-scrollbar -mx-1 px-1">
-                      <GlassTabs<string>
-                        aria-label="Selecionar dia da estadia"
-                        size="sm"
-                        value={String(diaAtivoIdx)}
-                        onValueChange={(v) => selecionarDia(Number(v))}
-                        options={diasOpcoes}
-                        className="w-max min-w-full"
-                      />
-                    </div>
-                  )}
 
                   {/* Resumo do dia ativo */}
                   <div className="space-y-1 pb-2 border-b border-zinc-900/10">
