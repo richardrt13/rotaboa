@@ -12,6 +12,7 @@ interface VercelLikeRes {
 }
 
 import { evalOpeningHoursForDay } from '../src/lib/openingHours';
+import { buildGeminiHeliumRequest } from '../src/lib/geminiHeliumRequest';
 
 interface CandidatePOI {
   id: string;
@@ -72,8 +73,8 @@ interface CuratedTripResponse {
   dias: CuratedDay[];
 }
 
-const MODEL_CHAIN: Array<{ name: string; timeoutMs: number; thinkingBudget?: number }> = [
-  { name: 'gemini-helium', timeoutMs: 120000, thinkingBudget: 1024 },
+const MODEL_CHAIN: Array<{ name: string; timeoutMs: number }> = [
+  { name: 'gemini-helium', timeoutMs: 80000 },
   { name: 'gemini-3.5-flash-lite', timeoutMs: 30000 },
   { name: 'gemini-3.1-flash-lite', timeoutMs: 30000 },
 ];
@@ -241,41 +242,55 @@ Regras obrigatórias:
     const timer = setTimeout(() => controller.abort(), candidate.timeoutMs);
 
     try {
-      const generationConfig: Record<string, unknown> = {
-        temperature: 0.45,
-        responseMimeType: 'application/json',
-        responseSchema: RESPONSE_SCHEMA,
-      };
-      if (candidate.thinkingBudget !== undefined) {
-        generationConfig.thinkingConfig = { thinkingBudget: candidate.thinkingBudget };
-      }
-
-      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${candidate.name}:generateContent?key=${encodeURIComponent(key)}`;
+      const isHelium = candidate.name === 'gemini-helium';
+      const apiUrl = isHelium
+        ? 'https://generativelanguage.googleapis.com/v1beta/interactions'
+        : `https://generativelanguage.googleapis.com/v1beta/models/${candidate.name}:generateContent?key=${encodeURIComponent(key)}`;
       const response = await fetch(apiUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: sistema }] },
-          contents: [{ role: 'user', parts: [{ text: promptUsuario }] }],
-          generationConfig,
-        }),
+        headers: isHelium
+          ? { 'Content-Type': 'application/json', 'x-goog-api-key': key }
+          : { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          isHelium
+            ? buildGeminiHeliumRequest(sistema, promptUsuario, RESPONSE_SCHEMA)
+            : {
+                systemInstruction: { parts: [{ text: sistema }] },
+                contents: [{ role: 'user', parts: [{ text: promptUsuario }] }],
+                generationConfig: {
+                  temperature: 0.45,
+                  responseMimeType: 'application/json',
+                  responseSchema: RESPONSE_SCHEMA,
+                },
+              },
+        ),
         signal: controller.signal,
       });
-      clearTimeout(timer);
 
       if (!response.ok) {
+        const errorBody = await response.text();
+        console.error(`[curate] ${candidate.name} retornou HTTP ${response.status}: ${errorBody}`);
         lastError = `${candidate.name} retornou HTTP ${response.status}`;
+        clearTimeout(timer);
         continue;
       }
 
       const data = (await response.json()) as {
-        candidates?: Array<{
-          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-        }>;
+        output_text?: string;
+        steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
       };
+      clearTimeout(timer);
 
+      const interactionOutput = data.steps
+        ?.filter((step) => step.type === 'model_output')
+        .flatMap((step) => step.content ?? [])
+        .find((part) => part.type === 'text' && typeof part.text === 'string')?.text;
       const parts = data.candidates?.[0]?.content?.parts ?? [];
-      const rawText = [...parts].reverse().find((p) => !p.thought && typeof p.text === 'string')?.text;
+      const rawText =
+        data.output_text ??
+        interactionOutput ??
+        [...parts].reverse().find((p) => !p.thought && typeof p.text === 'string')?.text;
       if (!rawText) {
         lastError = `Resposta vazia de ${candidate.name}`;
         continue;
@@ -325,6 +340,7 @@ Regras obrigatórias:
     } catch (err) {
       clearTimeout(timer);
       lastError = err instanceof Error ? err.message : `Falha em ${candidate.name}`;
+      console.error(`[curate] ${candidate.name} falhou: ${lastError}`);
     }
   }
 
