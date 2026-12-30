@@ -326,7 +326,7 @@ export default function App() {
                   size="sm"
                   onClick={() => setPainelAberto(false)}
                   aria-label="Recolher painel lateral"
-                  className="hidden sm:inline-flex px-2.5"
+                    className="px-2.5"
                 >
                   <PanelLeftClose className="size-4" />
                 </GlassButton>
@@ -713,7 +713,7 @@ export default function App() {
         </aside>
 
         {!painelAberto && !processando && (
-          <div data-rb-ui="true" className="fixed top-4 left-4 z-30 hidden sm:block">
+          <div data-rb-ui="true" className="fixed top-4 left-4 z-30">
             <GlassButton
               size="md"
               onClick={() => setPainelAberto(true)}
