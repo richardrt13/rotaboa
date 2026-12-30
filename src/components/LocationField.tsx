@@ -112,8 +112,10 @@ export function LocationField({
         setIndiceAtivo(lista.length > 0 ? 0 : -1);
         setAberta(true);
       } catch (err) {
+        console.error('[LocationField] erro ao buscar sugestões:', err);
         if ((err as Error).name !== 'AbortError' && userTypedRef.current) {
-          setErroBusca('Não foi possível buscar endereços agora.');
+          const msg = err instanceof Error ? err.message : 'Erro desconhecido';
+          setErroBusca(`Erro ao buscar sugestões: ${msg}`);
           setSugestoes([]);
           setAberta(true);
         }
@@ -154,7 +156,8 @@ export function LocationField({
         setQuery(escolhida.nome);
         setSugestoes([]);
         onSelect(escolhida);
-      } catch {
+      } catch (err) {
+        console.error('[LocationField] erro ao confirmar sugestão:', err);
         setErroBusca('Não foi possível confirmar esse lugar.');
         setAberta(true);
       } finally {

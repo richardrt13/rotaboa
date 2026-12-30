@@ -226,8 +226,10 @@ async function recuperarSearchBox(
 }
 
 export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
+  console.log('[api/places] requisicao:', { engine: getParam(req, 'engine'), retrieve: getParam(req, 'retrieve'), q: getParam(req, 'q'), session_token: getParam(req, 'session_token')?.slice(0, 8) });
   const token = mapboxToken();
   if (!token) {
+    console.log('[api/places] sem token do Mapbox');
     return res.status(500).json({ error: 'Token do Mapbox não configurado' });
   }
 

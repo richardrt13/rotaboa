@@ -54,7 +54,6 @@ interface RouteState {
   diaAtivoIdx: number;
   resultadoAlgoritmo: ResultadoRota | null;
   faseAnimacao: FaseAnimacao;
-  velocidadeAnimacao: number;
   animacaoToken: number;
 
   setCidade: (cidade: CidadeSelecionada | null) => void;
@@ -67,7 +66,6 @@ interface RouteState {
   setPreferencia: (valor: string) => void;
   setParadaFocadaId: (id: string | null) => void;
   setFaseAnimacao: (fase: FaseAnimacao) => void;
-  setVelocidadeAnimacao: (v: number) => void;
   selecionarDia: (idx: number) => void;
   repetirAnimacao: () => void;
   gerarRoteiro: () => Promise<boolean>;
@@ -233,7 +231,6 @@ export const useRouteStore = create<RouteState>()(
       diaAtivoIdx: 0,
       resultadoAlgoritmo: null,
       faseAnimacao: 'parado',
-      velocidadeAnimacao: 2,
       animacaoToken: 0,
 
       setCidade: (cidade) => set({ cidade }),
@@ -246,7 +243,6 @@ export const useRouteStore = create<RouteState>()(
       setPreferencia: (preferencia) => set({ preferencia }),
       setParadaFocadaId: (paradaFocadaId) => set({ paradaFocadaId }),
       setFaseAnimacao: (faseAnimacao) => set({ faseAnimacao }),
-      setVelocidadeAnimacao: (velocidadeAnimacao) => set({ velocidadeAnimacao }),
 
       selecionarDia: (idx) => {
         const { resultadoViagem } = get();

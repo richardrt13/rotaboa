@@ -223,7 +223,6 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
   const algoritmoStatus = useRouteStore((s) => s.algoritmoStatus);
   const resultadoAlgoritmo = useRouteStore((s) => s.resultadoAlgoritmo);
   const faseAnimacao = useRouteStore((s) => s.faseAnimacao);
-  const velocidadeAnimacao = useRouteStore((s) => s.velocidadeAnimacao);
   const animacaoToken = useRouteStore((s) => s.animacaoToken);
   const paradaFocadaId = useRouteStore((s) => s.paradaFocadaId);
   const setFaseAnimacao = useRouteStore((s) => s.setFaseAnimacao);
@@ -662,7 +661,7 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
         }
 
         const baseMs = passo.tipo === 'explorando' ? 160 : 380;
-        const duracao = baseMs / Math.max(0.5, velocidadeAnimacao);
+        const duracao = baseMs;
         segProgress = Math.min(1, segProgress + dt / duracao);
 
         const currLng = a.lng + (b.lng - a.lng) * segProgress;
@@ -718,7 +717,6 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
     resultadoAlgoritmo,
     faseAnimacao,
     animacaoToken,
-    velocidadeAnimacao,
     origem,
     pois,
     paradaFocadaId,
