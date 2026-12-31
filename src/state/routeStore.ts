@@ -3,6 +3,11 @@ import { persist } from 'zustand/middleware';
 import { buildTripDays, defaultTripDates } from '@/lib/tripDays';
 import { curarDiasEmLotes, type BatchCurateResult } from '@/lib/curateBatches';
 import { restoreRouteSnapshot } from '@/lib/routePersistence';
+import {
+  construirComparativo,
+  duracaoRecomendada,
+  haversineMetros,
+} from '@/lib/travelComparison';
 import type {
   AlgoritmoStatus,
   CidadeSelecionada,
@@ -74,11 +79,27 @@ function parseHHMM(raw: string): number {
 }
 
 function haversineMinutes(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
-  const rad = (n: number) => n * Math.PI / 180;
-  const dLat = rad(b.lat - a.lat); const dLng = rad(b.lng - a.lng);
-  const x = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
-  const meters = 6371000 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
-  return Math.max(2, Math.round(meters / 1000 / 24 * 60 * 1.32));
+  const meters = haversineMetros(a, b);
+  return duracaoRecomendada(construirComparativo({ distanciaM: meters }));
+}
+
+async function fetchMatrixDurations(
+  locations: Array<[number, number]>,
+  meio: 'carro' | 'pe',
+): Promise<Array<Array<number | null>> | null> {
+  if (locations.length < 2 || locations.length > 50) return null;
+  try {
+    const response = await fetch('/api/matrix', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locations, meio }),
+    });
+    if (!response.ok) return null;
+    const data = (await response.json()) as { durations?: Array<Array<number | null>> };
+    return data.durations && data.durations.length === locations.length ? data.durations : null;
+  } catch {
+    return null;
+  }
 }
 
 async function loadMatrixTravel(origin: OrigemSelecionada, pois: POI[], candidates = pois) {
@@ -89,25 +110,27 @@ async function loadMatrixTravel(origin: OrigemSelecionada, pois: POI[], candidat
   const pool = [...obrigatorias, ...adicionais].slice(0, 49);
   const points = [origin, ...pool];
   const fallback = (a: POI | null, b: POI | null) => haversineMinutes(a ?? origin, b ?? origin);
-  if (points.length < 2 || points.length > 50) return fallback;
-  try {
-    const locations = points.map((p) => [p.lng, p.lat] as [number, number]);
-    const response = await fetch('/api/matrix', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ locations, meio: 'carro' }),
-    });
-    if (!response.ok) return fallback;
-    const data = (await response.json()) as { durations?: Array<Array<number | null>> };
-    if (!data.durations || data.durations.length !== points.length) return fallback;
-    const index = (poi: POI | null) => (poi ? pool.findIndex((p) => p.id === poi.id) + 1 : 0);
-    return (a: POI | null, b: POI | null) => {
-      const value = data.durations?.[index(a)]?.[index(b)];
-      return value == null ? fallback(a, b) : Math.max(1, Math.round(value / 60));
-    };
-  } catch {
-    return fallback;
-  }
+  const locations = points.map((p) => [p.lng, p.lat] as [number, number]);
+  const [driveDurations, walkDurations] = await Promise.all([
+    fetchMatrixDurations(locations, 'carro'),
+    points.length <= 25 ? fetchMatrixDurations(locations, 'pe') : Promise.resolve(null),
+  ]);
+  if (!driveDurations && !walkDurations) return fallback;
+  const index = (poi: POI | null) => (poi ? pool.findIndex((p) => p.id === poi.id) + 1 : 0);
+  return (a: POI | null, b: POI | null) => {
+    const i = index(a);
+    const j = index(b);
+    const distM = haversineMetros(a ?? origin, b ?? origin);
+    const carroSec = driveDurations?.[i]?.[j];
+    const peSec = walkDurations?.[i]?.[j];
+    return duracaoRecomendada(
+      construirComparativo({
+        distanciaM: distM,
+        carroMinOrs: carroSec != null ? Math.max(1, Math.round(carroSec / 60)) : null,
+        peMinOrs: peSec != null ? Math.max(1, Math.round(peSec / 60)) : null,
+      }),
+    );
+  };
 }
 
 async function runDayWorker(payload: {
@@ -135,7 +158,6 @@ async function runDayWorker(payload: {
     };
     worker.postMessage({
       ...payload,
-      meio: 'carro',
       maxParadas: 8,
     });
   });
@@ -165,8 +187,12 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
 
   try {
     const coords = diaBase.polyline.map((c) => `${c.lng},${c.lat}`).join(';');
-    const dirParams = new URLSearchParams({ coords });
-    const dirRes = await fetch(`/api/route?${dirParams.toString()}`);
+    const dirParams = new URLSearchParams({ coords, meio: 'carro' });
+    const locations = diaBase.polyline.map((c) => [c.lng, c.lat] as [number, number]);
+    const [dirRes, walkMatrix] = await Promise.all([
+      fetch(`/api/route?${dirParams.toString()}`),
+      fetchMatrixDurations(locations, 'pe'),
+    ]);
     if (!dirRes.ok) return { ...diaBase, trechos: fallbackTrechos };
 
     const dirData = (await dirRes.json()) as {
@@ -192,8 +218,14 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
     for (let idx = 0; idx < diaBase.paradasComHorario.length; idx++) {
       const parada = diaBase.paradasComHorario[idx];
       const leg = dirData.legs?.[idx];
-      const desloc = leg ? leg.durationMin : parada.tempoDeslocamentoMin;
       const dist = leg ? leg.distanceM : parada.distanciaTrechoM;
+      const peSec = walkMatrix?.[idx]?.[idx + 1];
+      const deslocamento = construirComparativo({
+        distanciaM: dist,
+        carroMinOrs: leg?.durationMin ?? null,
+        peMinOrs: peSec != null ? Math.max(1, Math.round(peSec / 60)) : null,
+      });
+      const desloc = duracaoRecomendada(deslocamento);
       const chegadaBruta = cursor + desloc;
       const horarios = parada.openingHoursRaw
         ? evalOpeningHoursForDay(parada.openingHoursRaw, diaBase.data, parada.pais ?? '', parada.estado ?? '')
@@ -237,6 +269,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
         motivo: janela && /almoço|almoco|jantar|café|cafe/i.test(parada.motivo ?? '') ? 'Refeição encaixada no horário calculado do dia.' : parada.motivo,
         tempoDeslocamentoMin: desloc,
         distanciaTrechoM: dist,
+        deslocamento,
         chegadaMin: chegada,
         saidaMin: saida,
         chegadaFormatada: formatHHMM(chegada),
@@ -272,9 +305,21 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       };
     });
 
-    const lastLeg = diaBase.retornaOrigem
-      ? dirData.legs?.[paradasAtualizadas.length]
+    const lastLegIdx = paradasAtualizadas.length;
+    const lastLeg = diaBase.retornaOrigem ? dirData.legs?.[lastLegIdx] : undefined;
+    const retornoPeSec = diaBase.retornaOrigem ? walkMatrix?.[lastLegIdx]?.[lastLegIdx + 1] : null;
+    const retornoDist = lastLeg ? lastLeg.distanceM : diaBase.distanciaRetornoM;
+    const retornoDeslocamento = diaBase.retornaOrigem && retornoDist > 0
+      ? construirComparativo({
+          distanciaM: retornoDist,
+          carroMinOrs: lastLeg?.durationMin ?? null,
+          peMinOrs: retornoPeSec != null ? Math.max(1, Math.round(retornoPeSec / 60)) : null,
+        })
       : undefined;
+    const tempoRetornoMin = retornoDeslocamento ? duracaoRecomendada(retornoDeslocamento) : 0;
+    const tempoDeslocamentoTotalMin =
+      paradasAtualizadas.reduce((sum, p) => sum + p.tempoDeslocamentoMin, 0) + tempoRetornoMin;
+    const tempoVisitaTotalMin = paradasAtualizadas.reduce((sum, p) => sum + p.tempoVisitaMin, 0);
 
     return {
       ...diaBase,
@@ -283,10 +328,12 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       rotaViaria: dirData.coordinates,
       trechos,
       distanciaTotalM: dirData.distanceM,
-      tempoDeslocamentoTotalMin: dirData.durationMin,
-      tempoTotalMin: dirData.durationMin + diaBase.tempoVisitaTotalMin,
-      tempoRetornoMin: lastLeg ? lastLeg.durationMin : diaBase.tempoRetornoMin,
-      distanciaRetornoM: lastLeg ? lastLeg.distanceM : diaBase.distanciaRetornoM,
+      tempoDeslocamentoTotalMin,
+      tempoVisitaTotalMin,
+      tempoTotalMin: tempoDeslocamentoTotalMin + tempoVisitaTotalMin,
+      tempoRetornoMin,
+      distanciaRetornoM: retornoDist,
+      retornoDeslocamento,
       fonteTrajeto: 'ors_directions',
     };
   } catch {
@@ -422,7 +469,6 @@ export const useRouteStore = create<RouteState>()(
       horaPartida: defaults.horaPartida,
       retornaOrigem: true,
       preferencia: '',
-      meio: 'carro',
 
       pois: [],
       paradaFocadaId: null,

@@ -22,9 +22,9 @@ test('uses the final stop time when there is no return and omits empty routes', 
   assert.equal(horaTerminoRota({ paradasComHorario: [], retornaOrigem: true, tempoRetornoMin: 10 }), null);
 });
 
-test('shows driving travel labels and clamps stop names to two lines', () => {
+test('shows dynamic multi-modal travel labels and clamps stop names to two lines', () => {
   assert.match(app, /line-clamp-2/);
-  assert.match(app, /\{parada\.tempoDeslocamentoMin\} min de carro/);
-  assert.match(app, /Retorno à base em cerca de \{resultadoAlgoritmo\.tempoRetornoMin\} min de carro/);
+  assert.match(app, /rotuloModal\(desloc\.recomendado\)/);
+  assert.match(app, /Retorno à base em \{formatarTempoCurto\(resultadoAlgoritmo\.tempoRetornoMin\)\} \{rotuloModal\(retorno\.recomendado\)\}/);
   assert.match(app, /Termina às \{terminoRota\}/);
 });
