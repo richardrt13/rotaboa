@@ -92,16 +92,15 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       return res.status(404).json({ error: 'Nenhuma rota encontrada para estes pontos' });
     }
 
-    const durationFactor = meio === 'transporte_publico' ? 1.35 : 1;
     const legCoords = extractOrsLegCoordinates(lineCoords, segments, waypoints);
 
     return res.status(200).json({
       coordinates: lineCoords,
       distanceM: Math.round(summary.distance ?? 0),
-      durationMin: Math.max(1, Math.round(((summary.duration ?? 0) * durationFactor) / 60)),
+      durationMin: Math.max(1, Math.round((summary.duration ?? 0) / 60)),
       legs: segments.map((leg, idx) => ({
         distanceM: Math.round(leg.distance ?? 0),
-        durationMin: Math.max(1, Math.round(((leg.duration ?? 0) * durationFactor) / 60)),
+        durationMin: Math.max(1, Math.round((leg.duration ?? 0) / 60)),
         coordinates: legCoords[idx]?.length >= 2 ? legCoords[idx] : [waypoints[idx], waypoints[idx + 1]],
       })),
     });

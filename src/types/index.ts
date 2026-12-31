@@ -1,4 +1,4 @@
-export type MeioLocomocao = 'carro' | 'pe' | 'bicicleta' | 'transporte_publico';
+export type MeioLocomocao = 'carro' | 'pe' | 'bicicleta';
 export type AlgoritmoStatus =
   | 'ocioso'
   | 'buscando_pois'
@@ -95,6 +95,7 @@ export interface ParadaComHorario {
   tempoVisitaMin: number;
   tempoDeslocamentoMin: number;
   distanciaTrechoM: number;
+  deslocamento?: import('../lib/travelComparison').ComparativoDeslocamento;
   abre?: string;
   fecha?: string;
   papel?: string;
@@ -135,6 +136,7 @@ export interface ResultadoRota {
   distanciaTotalM: number;
   tempoRetornoMin: number;
   distanciaRetornoM: number;
+  retornoDeslocamento?: import('../lib/travelComparison').ComparativoDeslocamento;
   retornaOrigem: boolean;
   passos: PassoAnimacao[];
   polyline: Coordenadas[];
@@ -145,7 +147,7 @@ export interface ResultadoRota {
   clima?: import('../lib/weatherPlanning').PrevisaoDia;
   sugestaoClima?: import('../lib/weatherPlanning').SugestaoTrocaClima | null;
   fontePois: 'osm' | 'mapbox';
-  fonteTrajeto: 'ors_directions' | 'mapbox_directions' | 'estimativa_linear';
+  fonteTrajeto: 'ors_directions' | 'estimativa_linear';
 }
 
 export interface ResultadoViagem {

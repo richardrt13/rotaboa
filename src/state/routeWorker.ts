@@ -1,4 +1,9 @@
 import { evalOpeningHoursForDay, isHorarioDesconhecido } from '@/lib/openingHours';
+import {
+  construirComparativo,
+  duracaoRecomendada,
+  haversineMetros,
+} from '@/lib/travelComparison';
 
 interface POI {
   id: string;
@@ -28,7 +33,6 @@ interface POI {
 interface AlgoritmoEntrada {
   origem: { lat: number; lng: number; nome: string };
   cidade: string;
-  meio: string;
   tempoOrcamentoMin: number;
   horaInicio: string;
   data?: string;
@@ -65,6 +69,7 @@ interface ParadaComHorario {
   tempoVisitaMin: number;
   tempoDeslocamentoMin: number;
   distanciaTrechoM: number;
+  deslocamento?: import('@/lib/travelComparison').ComparativoDeslocamento;
   abre?: string;
   fecha?: string;
   papel?: string;
@@ -79,40 +84,11 @@ interface ParadaComHorario {
 }
 
 function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const R = 6371000;
-  const toRad = (x: number) => (x * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return haversineMetros({ lat: lat1, lng: lng1 }, { lat: lat2, lng: lng2 });
 }
 
-function velocidadeKmh(meio: string): number {
-  switch (meio) {
-    case 'carro': return 24;
-    case 'bicicleta': return 13;
-    case 'pe': return 4.5;
-    case 'transporte_publico': return 16;
-    default: return 24;
-  }
-}
-
-function fatorTrajetoUrbano(meio: string): number {
-  switch (meio) {
-    case 'pe': return 1.22;
-    case 'bicicleta': return 1.28;
-    case 'carro':
-    case 'transporte_publico':
-    default: return 1.32;
-  }
-}
-
-function metrosParaMinutos(distM: number, meio: string): number {
-  const distEstimadaKm = (distM * fatorTrajetoUrbano(meio)) / 1000;
-  const horas = distEstimadaKm / velocidadeKmh(meio);
-  return Math.max(2, Math.round(horas * 60));
+function minutosInteligentes(distM: number): number {
+  return duracaoRecomendada(construirComparativo({ distanciaM: distM }));
 }
 
 function parseHHMM(raw: string | undefined, fallbackMin?: number): number | undefined {
@@ -147,7 +123,6 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
     pois,
     candidatosTotais = pois,
     tempoOrcamentoMin,
-    meio,
     horaInicio,
     maxParadas = 7,
     retornaOrigem = true,
@@ -201,7 +176,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
       if (i === j) continue;
       const d = haversineM(pontos[i].lat, pontos[i].lng, pontos[j].lat, pontos[j].lng);
       distM[i][j] = d;
-      tempoMin[i][j] = metrosParaMinutos(d, meio);
+      tempoMin[i][j] = minutosInteligentes(d);
     }
   }
 
@@ -231,7 +206,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
           de: pontos[prev].id,
           para: c.id,
           distanciaM: d,
-          tempoMin: metrosParaMinutos(d, meio),
+          tempoMin: minutosInteligentes(d),
         });
       });
 
@@ -371,7 +346,12 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
     const ponto = pontos[idx];
     const poi = ponto.poi!;
     const dist = distM[prevIdx][idx];
-    const desloc = tempoMin[prevIdx][idx];
+    const deslocComp = construirComparativo({
+      distanciaM: dist,
+      peMinOrs: null,
+      carroMinOrs: null,
+    });
+    const desloc = duracaoRecomendada(deslocComp);
     const chegadaBruta = cursorMin + desloc;
     let chegadaEfetiva = ponto.abreMin !== undefined ? Math.max(chegadaBruta, ponto.abreMin) : chegadaBruta;
     const mealWindows: Record<string, [number, number]> = { almoco: [690, 840], cafe: [900, 1020], jantar: [1110, 1230] };
@@ -405,6 +385,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
       tempoVisitaMin: ponto.tempoVisitaMin,
       tempoDeslocamentoMin: desloc,
       distanciaTrechoM: Math.round(dist),
+      deslocamento: deslocComp,
       abre: poi.abre,
       fecha: poi.fecha,
       papel: meal ? ({ almoco: 'Almoço', cafe: 'Café', jantar: 'Jantar' } as Record<string, string>)[poi.refeicao ?? ''] ?? poi.papel : poi.papel,
@@ -423,7 +404,11 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
   });
 
   const distanciaRetornoM = retornaOrigem && ordemIdx.length > 0 ? Math.round(distM[prevIdx][0]) : 0;
-  const tempoRetornoMin = retornaOrigem && ordemIdx.length > 0 ? tempoMin[prevIdx][0] : 0;
+  const retornoDeslocamento =
+    retornaOrigem && ordemIdx.length > 0
+      ? construirComparativo({ distanciaM: distanciaRetornoM })
+      : undefined;
+  const tempoRetornoMin = retornoDeslocamento ? duracaoRecomendada(retornoDeslocamento) : 0;
   distanciaTotalM += distanciaRetornoM;
   tempoDeslocamentoTotalMin += tempoRetornoMin;
 
@@ -445,6 +430,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
     distanciaTotalM: Math.round(distanciaTotalM),
     tempoRetornoMin,
     distanciaRetornoM,
+    retornoDeslocamento,
     retornaOrigem,
     passos,
     polyline,

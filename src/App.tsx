@@ -1,7 +1,10 @@
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  Bike,
+  Car,
   Clock,
   CloudRain,
+  Footprints,
   LocateFixed,
   MapPin,
   PanelLeftClose,
@@ -24,6 +27,12 @@ import { buildTripDays } from '@/lib/tripDays';
 import { alternativasProximas } from '@/lib/routeEditing';
 import { horaTerminoRota } from '@/lib/routeSummary';
 import { OPEN_METEO_ATTRIBUTION_TEXT, OPEN_METEO_ATTRIBUTION_URL } from '@/lib/weatherConfig';
+import {
+  construirComparativo,
+  formatarDistanciaCurta,
+  formatarTempoCurto,
+  rotuloModal,
+} from '@/lib/travelComparison';
 import { useRouteStore } from '@/state/routeStore';
 import type { SugestaoLugar } from '@/types';
 
@@ -706,9 +715,40 @@ export default function App() {
                     {resultadoAlgoritmo.paradasComHorario.map((parada) => {
                       const ativa = parada.poiId === paradaFocadaId;
                       const alternativas = alternativasProximas(parada, pois);
+                      const desloc = parada.deslocamento ?? construirComparativo({
+                        distanciaM: parada.distanciaTrechoM,
+                        carroMinOrs: parada.tempoDeslocamentoMin,
+                      });
+                      const ModalIcon =
+                        desloc.recomendado === 'pe'
+                          ? Footprints
+                          : desloc.recomendado === 'bicicleta'
+                            ? Bike
+                            : Car;
+                      const alternativasModal = (
+                        desloc.recomendado === 'pe'
+                          ? [
+                              { label: 'Carro', min: desloc.carroMin },
+                              { label: 'Bike', min: desloc.bikeMin },
+                            ]
+                          : [
+                              { label: 'Bike', min: desloc.bikeMin },
+                              { label: 'A pé', min: desloc.peMin },
+                            ]
+                      );
                       return (
                         <li key={parada.poiId} className="py-2">
                           <div className={`rounded-xl px-1.5 ${ativa ? 'bg-zinc-900/8' : ''}`}>
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-7 pt-1 text-[10px] text-zinc-500">
+                              <span className="inline-flex items-center gap-1 font-medium text-zinc-800">
+                                <ModalIcon className="size-3 text-zinc-600" />
+                                {formatarTempoCurto(parada.tempoDeslocamentoMin)} {rotuloModal(desloc.recomendado)}
+                              </span>
+                              <span>· {formatarDistanciaCurta(desloc.distanciaM)}</span>
+                              <span className="text-zinc-500">
+                                ({alternativasModal.map((m) => `${m.label} ${formatarTempoCurto(m.min)}`).join(' · ')})
+                              </span>
+                            </div>
                             <button
                               type="button"
                               onClick={() => setParadaFocadaId(parada.poiId)}
@@ -721,9 +761,6 @@ export default function App() {
                                 <div className="flex items-start justify-between gap-2">
                                   <span className="text-[13px] font-medium text-zinc-900 line-clamp-2">
                                     {parada.nome}
-                                  </span>
-                                  <span className="text-[10px] text-zinc-500 shrink-0">
-                                    {parada.tempoDeslocamentoMin} min de carro
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-zinc-600 mt-0.5">
@@ -808,12 +845,22 @@ export default function App() {
                     </div>
                   ))}
 
-                  {resultadoAlgoritmo.retornaOrigem && resultadoAlgoritmo.tempoRetornoMin > 0 && (
-                    <div className="pt-2 border-t border-zinc-900/10 text-[11px] text-zinc-600">
-                      Retorno à base em cerca de {resultadoAlgoritmo.tempoRetornoMin} min de carro (
-                      {(resultadoAlgoritmo.distanciaRetornoM / 1000).toFixed(1)} km).
-                    </div>
-                  )}
+                  {resultadoAlgoritmo.retornaOrigem && resultadoAlgoritmo.tempoRetornoMin > 0 && (() => {
+                    const retorno = resultadoAlgoritmo.retornoDeslocamento ?? construirComparativo({
+                      distanciaM: resultadoAlgoritmo.distanciaRetornoM,
+                      carroMinOrs: resultadoAlgoritmo.tempoRetornoMin,
+                    });
+                    const retornoAlt =
+                      retorno.recomendado === 'pe'
+                        ? `Carro ${formatarTempoCurto(retorno.carroMin)} · Bike ${formatarTempoCurto(retorno.bikeMin)}`
+                        : `Bike ${formatarTempoCurto(retorno.bikeMin)} · A pé ${formatarTempoCurto(retorno.peMin)}`;
+                    return (
+                      <div className="pt-2 border-t border-zinc-900/10 text-[11px] text-zinc-600">
+                        Retorno à base em {formatarTempoCurto(resultadoAlgoritmo.tempoRetornoMin)} {rotuloModal(retorno.recomendado)} (
+                        {formatarDistanciaCurta(resultadoAlgoritmo.distanciaRetornoM)}) · {retornoAlt}.
+                      </div>
+                    );
+                  })()}
 
                   <div className="pt-0.5 text-[10px] text-zinc-500">
                     {resultadoViagem.curadoPorIA
@@ -822,9 +869,7 @@ export default function App() {
                     , dados de OpenStreetMap, OpenFreeMap e{' '}
                     {resultadoAlgoritmo.fonteTrajeto === 'ors_directions'
                       ? 'OpenRouteService'
-                      : resultadoAlgoritmo.fonteTrajeto === 'mapbox_directions'
-                        ? 'Mapbox Directions'
-                        : 'estimativa linear'}.
+                      : 'estimativa linear'}.
                   </div>
                 </div>
               ) : (

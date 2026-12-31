@@ -32,7 +32,6 @@ export function orsProfile(meio: string): OrsProfile {
     case 'bicicleta':
       return 'cycling-regular';
     case 'carro':
-    case 'transporte_publico':
     default:
       return 'driving-car';
   }

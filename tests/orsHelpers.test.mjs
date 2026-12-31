@@ -12,7 +12,7 @@ test('maps RotaBoa transport modes to OpenRouteService v2 profiles', () => {
   assert.equal(orsProfile('carro'), 'driving-car');
   assert.equal(orsProfile('pe'), 'foot-walking');
   assert.equal(orsProfile('bicicleta'), 'cycling-regular');
-  assert.equal(orsProfile('transporte_publico'), 'driving-car');
+  assert.equal(orsProfile('desconhecido'), 'driving-car');
 });
 
 test('maps search types to ORS Pelias layers', () => {
