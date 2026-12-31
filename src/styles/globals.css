@@ -37,12 +37,12 @@
 }
 
 /* Tom mais sóbrio e sombreado apenas nos tiles do mapa (mantém marcadores e popups nítidos) */
-.rb-map-idle .mapboxgl-canvas {
+.rb-map-idle .maplibregl-canvas {
   filter: brightness(0.74) contrast(1.08) saturate(0.25);
   transition: filter 500ms ease;
 }
 
-.rb-map-routed .mapboxgl-canvas {
+.rb-map-routed .maplibregl-canvas {
   filter: brightness(0.86) contrast(1.05) saturate(0.25);
   transition: filter 500ms ease;
 }
@@ -88,7 +88,7 @@
 }
 
 /* Popups limpos e monocromáticos */
-.mapboxgl-popup-content {
+.maplibregl-popup-content {
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -100,13 +100,13 @@
   font-family: var(--font-sans);
 }
 
-.mapboxgl-popup-close-button {
+.maplibregl-popup-close-button {
   color: #52525b;
   padding: 4px 8px;
   font-size: 16px;
 }
 
-.mapboxgl-ctrl-group {
+.maplibregl-ctrl-group {
   background: rgba(255, 255, 255, 0.82) !important;
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -116,12 +116,12 @@
   overflow: hidden;
 }
 
-.mapboxgl-ctrl-group button {
+.maplibregl-ctrl-group button {
   width: 34px !important;
   height: 34px !important;
 }
 
-.mapboxgl-ctrl-attrib {
+.maplibregl-ctrl-attrib {
   background: rgba(255, 255, 255, 0.65) !important;
   backdrop-filter: blur(6px);
   border-radius: 8px 0 0 0;
@@ -282,8 +282,8 @@
 @media (prefers-reduced-motion: reduce) {
   .rb-marker-stop,
   .rb-marker-origin,
-  .rb-map-idle .mapboxgl-canvas,
-  .rb-map-routed .mapboxgl-canvas {
+  .rb-map-idle .maplibregl-canvas,
+  .rb-map-routed .maplibregl-canvas {
     transition: none !important;
   }
   .rb-glass-sheen::after,

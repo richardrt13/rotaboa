@@ -100,23 +100,25 @@ function haversineMinutes(a: { lat: number; lng: number }, b: { lat: number; lng
 }
 
 async function loadMatrixTravel(origin: OrigemSelecionada, pois: POI[], candidates = pois) {
-  const obrigatorias = pois.slice(0, 24);
+  const obrigatorias = pois.slice(0, 49);
   const adicionais = candidates
     .filter((candidate) => !obrigatorias.some((poi) => poi.id === candidate.id))
     .sort((a, b) => haversineMinutes(origin, a) - haversineMinutes(origin, b));
-  const pool = [...obrigatorias, ...adicionais].slice(0, 24);
+  const pool = [...obrigatorias, ...adicionais].slice(0, 49);
   const points = [origin, ...pool];
   const fallback = (a: POI | null, b: POI | null) => haversineMinutes(a ?? origin, b ?? origin);
-  const token = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN as string | undefined;
-  if (!token || points.length < 2 || points.length > 25) return fallback;
+  if (points.length < 2 || points.length > 50) return fallback;
   try {
-    const coordinates = points.map((p) => `${p.lng},${p.lat}`).join(';');
-    const params = new URLSearchParams({ access_token: token, annotations: 'duration' });
-    const response = await fetch(`https://api.mapbox.com/directions-matrix/v1/mapbox/driving/${coordinates}?${params}`);
+    const locations = points.map((p) => [p.lng, p.lat] as [number, number]);
+    const response = await fetch('/api/matrix', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locations, meio: 'carro' }),
+    });
     if (!response.ok) return fallback;
-    const data = await response.json() as { durations?: Array<Array<number | null>> };
+    const data = (await response.json()) as { durations?: Array<Array<number | null>> };
     if (!data.durations || data.durations.length !== points.length) return fallback;
-    const index = (poi: POI | null) => poi ? pool.findIndex((p) => p.id === poi.id) + 1 : 0;
+    const index = (poi: POI | null) => (poi ? pool.findIndex((p) => p.id === poi.id) + 1 : 0);
     return (a: POI | null, b: POI | null) => {
       const value = data.durations?.[index(a)]?.[index(b)];
       return value == null ? fallback(a, b) : Math.max(1, Math.round(value / 60));
@@ -297,7 +299,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       tempoTotalMin: dirData.durationMin + diaBase.tempoVisitaTotalMin,
       tempoRetornoMin: lastLeg ? lastLeg.durationMin : diaBase.tempoRetornoMin,
       distanciaRetornoM: lastLeg ? lastLeg.distanceM : diaBase.distanciaRetornoM,
-      fonteTrajeto: 'mapbox_directions',
+      fonteTrajeto: 'ors_directions',
     };
   } catch {
     return { ...diaBase, trechos: fallbackTrechos };

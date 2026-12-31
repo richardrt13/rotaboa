@@ -1,3 +1,5 @@
+import { extractOrsLegCoordinates, orsProfile, type OrsRouteSegment } from '../src/lib/orsHelpers.js';
+
 interface VercelLikeReq {
   query: Record<string, string | string[] | undefined>;
 }
@@ -14,61 +16,8 @@ function getParam(req: VercelLikeReq, key: string): string | undefined {
   return undefined;
 }
 
-function mapboxProfile(meio: string): 'driving' | 'walking' | 'cycling' {
-  switch (meio) {
-    case 'pe': return 'walking';
-    case 'bicicleta': return 'cycling';
-    case 'carro':
-    case 'transporte_publico':
-    default: return 'driving';
-  }
-}
-
-function distSq(a: [number, number], b: [number, number]): number {
-  const dx = a[0] - b[0];
-  const dy = a[1] - b[1];
-  return dx * dx + dy * dy;
-}
-
-function splitCoordinatesByWaypoints(
-  coords: Array<[number, number]>,
-  waypoints: Array<[number, number]>,
-): Array<Array<[number, number]>> {
-  if (waypoints.length < 2 || coords.length < 2) return [];
-
-  const splitIndices: number[] = [0];
-  let searchStart = 0;
-
-  for (let w = 1; w < waypoints.length - 1; w++) {
-    const target = waypoints[w];
-    let bestIdx = searchStart;
-    let bestD = Infinity;
-    const maxIdx = Math.max(searchStart, coords.length - (waypoints.length - w));
-
-    for (let i = searchStart; i <= maxIdx; i++) {
-      const d = distSq(coords[i], target);
-      if (d < bestD) {
-        bestD = d;
-        bestIdx = i;
-      }
-    }
-    splitIndices.push(bestIdx);
-    searchStart = bestIdx;
-  }
-  splitIndices.push(coords.length - 1);
-
-  const segments: Array<Array<[number, number]>> = [];
-  for (let i = 0; i < splitIndices.length - 1; i++) {
-    const start = splitIndices[i];
-    const end = splitIndices[i + 1];
-    const slice = coords.slice(start, end + 1);
-    if (slice.length >= 2) {
-      segments.push(slice);
-    } else {
-      segments.push([waypoints[i], waypoints[i + 1]]);
-    }
-  }
-  return segments;
+function orsKey(): string | undefined {
+  return process.env.ORS_API_KEY || process.env.OPENROUTESERVICE_API_KEY || process.env.VITE_ORS_API_KEY;
 }
 
 export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
@@ -83,62 +32,77 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   if (pairs.length < 2) {
     return res.status(400).json({ error: 'Informe ao menos dois pontos' });
   }
-  if (pairs.length > 25) {
+  if (pairs.length > 50) {
     return res.status(400).json({
-      error: `Roteiro com ${pairs.length} pontos excede o limite de 25 waypoints do Mapbox Directions. Reduza o número de paradas por dia ou divida em dias menores.`,
+      error: `Roteiro com ${pairs.length} pontos excede o limite de 50 waypoints do OpenRouteService Directions. Reduza o número de paradas por dia ou divida em dias menores.`,
     });
   }
 
-  const token = process.env.VITE_MAPBOX_ACCESS_TOKEN || process.env.MAPBOX_ACCESS_TOKEN;
-  if (!token) {
-    return res.status(500).json({ error: 'Token do Mapbox não configurado' });
+  const key = orsKey();
+  if (!key) {
+    return res.status(500).json({ error: 'Chave ORS_API_KEY não configurada' });
+  }
+
+  const waypoints: Array<[number, number]> = [];
+  for (const pair of pairs) {
+    const [lng, lat] = pair.split(',').map(Number);
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
+      return res.status(400).json({ error: 'Coordenadas inválidas no parâmetro coords' });
+    }
+    waypoints.push([lng, lat]);
   }
 
   try {
-    const profile = mapboxProfile(meio);
-    const trimmedPairs = pairs.slice(0, 25);
-    const waypoints: Array<[number, number]> = trimmedPairs.map((pair) => {
-      const [lng, lat] = pair.split(',').map(Number);
-      return [lng, lat];
+    const profile = orsProfile(meio);
+    const url = `https://api.heigit.org/openrouteservice/v2/directions/${profile}/geojson`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: key,
+        'Content-Type': 'application/json',
+        Accept: 'application/geo+json, application/json',
+      },
+      body: JSON.stringify({
+        coordinates: waypoints,
+        units: 'm',
+        instructions: false,
+      }),
     });
 
-    const params = new URLSearchParams({
-      access_token: token,
-      geometries: 'geojson',
-      overview: 'full',
-      steps: 'false',
-    });
-    const url = `https://api.mapbox.com/directions/v5/mapbox/${profile}/${trimmedPairs.join(';')}?${params.toString()}`;
-    const response = await fetch(url);
     if (!response.ok) {
-      return res.status(response.status).json({ error: 'Falha ao consultar Mapbox Directions' });
+      return res.status(response.status).json({ error: 'Falha ao consultar OpenRouteService Directions' });
     }
 
     const data = (await response.json()) as {
-      routes?: Array<{
-        distance: number;
-        duration: number;
-        geometry: { type: 'LineString'; coordinates: Array<[number, number]> };
-        legs: Array<{ distance: number; duration: number }>;
+      features?: Array<{
+        geometry?: { type?: string; coordinates?: Array<[number, number]> };
+        properties?: {
+          summary?: { distance?: number; duration?: number };
+          segments?: OrsRouteSegment[];
+        };
       }>;
     };
 
-    const route = data.routes?.[0];
-    if (!route) {
+    const feature = data.features?.[0];
+    const lineCoords = feature?.geometry?.coordinates;
+    const summary = feature?.properties?.summary;
+    const segments = feature?.properties?.segments ?? [];
+
+    if (!Array.isArray(lineCoords) || lineCoords.length < 2 || !summary) {
       return res.status(404).json({ error: 'Nenhuma rota encontrada para estes pontos' });
     }
 
     const durationFactor = meio === 'transporte_publico' ? 1.35 : 1;
-    const segments = splitCoordinatesByWaypoints(route.geometry.coordinates, waypoints);
+    const legCoords = extractOrsLegCoordinates(lineCoords, segments, waypoints);
 
     return res.status(200).json({
-      coordinates: route.geometry.coordinates,
-      distanceM: Math.round(route.distance),
-      durationMin: Math.max(1, Math.round((route.duration * durationFactor) / 60)),
-      legs: route.legs.map((leg, idx) => ({
-        distanceM: Math.round(leg.distance),
-        durationMin: Math.max(1, Math.round((leg.duration * durationFactor) / 60)),
-        coordinates: segments[idx] ?? [waypoints[idx], waypoints[idx + 1]],
+      coordinates: lineCoords,
+      distanceM: Math.round(summary.distance ?? 0),
+      durationMin: Math.max(1, Math.round(((summary.duration ?? 0) * durationFactor) / 60)),
+      legs: segments.map((leg, idx) => ({
+        distanceM: Math.round(leg.distance ?? 0),
+        durationMin: Math.max(1, Math.round(((leg.duration ?? 0) * durationFactor) / 60)),
+        coordinates: legCoords[idx]?.length >= 2 ? legCoords[idx] : [waypoints[idx], waypoints[idx + 1]],
       })),
     });
   } catch {

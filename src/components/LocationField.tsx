@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { GlassInput } from '@/components/liquid-glass/glass-input';
-import { termosConferem } from '@/lib/searchTerms';
+import { filtrarSugestoesRelevantes, termosConferem } from '@/lib/searchTerms';
 import type { SugestaoLugar } from '@/types';
 
 type SugestaoLista = Omit<SugestaoLugar, 'coordenadas'> & {
@@ -90,7 +90,7 @@ export function LocationField({
         const params = new URLSearchParams({ q: texto });
         if (fonte === 'searchbox') {
           params.set('engine', 'searchbox');
-          params.set('session_token', sessionRef.current);
+          params.set('types', types);
         } else {
           params.set('types', types);
         }
@@ -101,13 +101,18 @@ export function LocationField({
           signal: controller.signal,
         });
         if (!resp.ok) {
-          throw new Error('Falha ao buscar sugestões.');
+          let errMsg = 'Falha ao buscar sugestões.';
+          try {
+            const errBody = (await resp.json()) as { error?: string };
+            if (errBody?.error) errMsg = errBody.error;
+          } catch {
+            // mantem mensagem padrao
+          }
+          throw new Error(errMsg);
         }
         const dados = (await resp.json()) as { sugestoes?: SugestaoLista[] };
         if (!userTypedRef.current || texto !== query.trim()) return;
-        const lista = (dados.sugestoes ?? []).filter((s) =>
-          termosConferem(texto, `${s.titulo} ${s.nome} ${s.contexto}`),
-        );
+        const lista = filtrarSugestoesRelevantes(texto, dados.sugestoes ?? []);
         setSugestoes(lista);
         setIndiceAtivo(lista.length > 0 ? 0 : -1);
         setAberta(true);
@@ -135,7 +140,7 @@ export function LocationField({
     setAberta(false);
     setErroBusca(null);
 
-    if (fonte === 'searchbox') {
+    if (fonte === 'searchbox' && !sugestao.coordenadas) {
       setBuscando(true);
       try {
         const params = new URLSearchParams({

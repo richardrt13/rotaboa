@@ -143,7 +143,7 @@ export interface ResultadoRota {
   paradasComHorario: ParadaComHorario[];
   tempoLivre?: Array<{ inicioMin: number; fimMin: number }>;
   fontePois: 'osm' | 'mapbox';
-  fonteTrajeto: 'mapbox_directions' | 'estimativa_linear';
+  fonteTrajeto: 'ors_directions' | 'mapbox_directions' | 'estimativa_linear';
 }
 
 export interface ResultadoViagem {

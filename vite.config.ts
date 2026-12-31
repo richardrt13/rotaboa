@@ -41,6 +41,7 @@ function localApiPlugin(): Plugin {
         '/api/geocode': '/api/geocode.ts',
         '/api/pois': '/api/pois.ts',
         '/api/route': '/api/route.ts',
+        '/api/matrix': '/api/matrix.ts',
         '/api/curate': '/api/curate.ts',
         '/api/curiosities': '/api/curiosities.ts',
       };

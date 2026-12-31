@@ -720,10 +720,12 @@ export default function App() {
                     {resultadoViagem.curadoPorIA
                       ? `Curadoria via ${resultadoViagem.modeloIA ?? 'gemini-helium'}`
                       : 'Curadoria heurística local'}
-                    , dados de OpenStreetMap e{' '}
-                    {resultadoAlgoritmo.fonteTrajeto === 'mapbox_directions'
-                      ? 'Mapbox Directions'
-                      : 'estimativa linear'}.
+                    , dados de OpenStreetMap, OpenFreeMap e{' '}
+                    {resultadoAlgoritmo.fonteTrajeto === 'ors_directions'
+                      ? 'OpenRouteService'
+                      : resultadoAlgoritmo.fonteTrajeto === 'mapbox_directions'
+                        ? 'Mapbox Directions'
+                        : 'estimativa linear'}.
                   </div>
                 </div>
               ) : (
