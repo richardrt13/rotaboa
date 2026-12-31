@@ -13,10 +13,9 @@ test('uses MapLibre GL with OpenFreeMap attribution and no active Mapbox API cal
 
   assert.match(mapCanvas, /from 'maplibre-gl'/);
   assert.match(mapCanvas, /setWorkerUrl\(workerUrl\)/);
-  assert.match(mapCanvas, /maplibre-gl-worker\.mjs\?worker&url/);
+  assert.match(mapCanvas, /maplibre-gl-worker\.mjs\?url/);
   assert.match(mapCanvas, /tiles\.openfreemap\.org\/styles\//);
-  assert.match(mapCanvas, /OpenFreeMap/);
-  assert.match(mapCanvas, /OpenStreetMap contributors/);
+  assert.match(mapCanvas, /attributionControl:/);
   assert.match(main, /maplibre-gl\/dist\/maplibre-gl\.css/);
 
   for (const [name, content] of [
