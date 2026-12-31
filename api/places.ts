@@ -64,7 +64,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   const endpoint = isAutocomplete ? 'autocomplete' : 'search';
-  const url = `https://api.openrouteservice.org/geocode/${endpoint}?${params.toString()}`;
+  const url = `https://api.heigit.org/pelias/v1/${endpoint}?${params.toString()}`;
 
   try {
     const response = await fetch(url, {

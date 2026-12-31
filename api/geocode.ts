@@ -44,7 +44,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       lang: 'pt',
     });
 
-    const resp = await fetch(`https://api.openrouteservice.org/geocode/reverse?${params.toString()}`, {
+    const resp = await fetch(`https://api.heigit.org/pelias/v1/reverse?${params.toString()}`, {
       headers: { Accept: 'application/json' },
     });
 

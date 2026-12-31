@@ -54,7 +54,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
 
   try {
     const profile = orsProfile(meio);
-    const url = `https://api.openrouteservice.org/v2/directions/${profile}/geojson`;
+    const url = `https://api.heigit.org/openrouteservice/v2/directions/${profile}/geojson`;
     const response = await fetch(url, {
       method: 'POST',
       headers: {

@@ -62,7 +62,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
 
   try {
     const profile = orsProfile(body.meio || 'carro');
-    const url = `https://api.openrouteservice.org/v2/matrix/${profile}`;
+    const url = `https://api.heigit.org/openrouteservice/v2/matrix/${profile}`;
     const response = await fetch(url, {
       method: 'POST',
       headers: {

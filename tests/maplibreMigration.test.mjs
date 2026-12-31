@@ -25,6 +25,6 @@ test('uses MapLibre GL with OpenFreeMap attribution and no active Mapbox API cal
     ['api/geocode.ts', geocodeApi],
     ['routeStore.ts', store],
   ]) {
-    assert.doesNotMatch(content, /api\.mapbox\.com|mapbox-gl|mapbox:\/\//, `${name} still references Mapbox`);
+    assert.doesNotMatch(content, /api\.mapbox\.com|mapbox-gl|mapbox:\/\/|api\.openrouteservice\.org/, `${name} still references Mapbox or deprecated ORS URL`);
   }
 });
