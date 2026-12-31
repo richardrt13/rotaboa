@@ -191,7 +191,7 @@ function calcularOrdem(pois: POI[], options: OpcoesOtimizacao): ParadaOtimizada[
       if (comida(poi)) { comidaAnterior = { ...poi, refeicao, inicioMin: inicio, fimMin: fim }; atracaoEntreComidas = false; }
       else if (comidaAnterior) atracaoEntreComidas = true;
       agenda.push({ ...poi, refeicao, inicioMin: inicio, fimMin: fim });
-      custo += desloc + (inicio - chegada) + penalidadeHorarioClima(poi, inicio, fim, options.previsaoDia);
+      custo += desloc * 1.15 + (inicio - chegada) * 0.6 + penalidadeHorarioClima(poi, inicio, fim, options.previsaoDia);
       cursor = fim;
       prev = poi;
     }
@@ -222,7 +222,13 @@ export function otimizarDia(options: OpcoesOtimizacao): ParadaOtimizada[] {
     result = calcularOrdem(selected, options);
   }
   while (!result && selected.length > 1) {
-    const removable = selected.filter((p) => p.refeicao !== 'almoco' && p.refeicao !== 'jantar').sort((a, b) => (a.destaque ?? 0) - (b.destaque ?? 0))[0];
+    const removable = selected
+      .filter((p) => p.refeicao !== 'almoco' && p.refeicao !== 'jantar')
+      .sort(
+        (a, b) =>
+          (Number(Boolean(a.iconePrincipal)) * 100 + (a.destaque ?? 0)) -
+          (Number(Boolean(b.iconePrincipal)) * 100 + (b.destaque ?? 0)),
+      )[0];
     if (!removable) break;
     selected = selected.filter((p) => p.id !== removable.id);
     result = calcularOrdem(selected, options);
@@ -230,34 +236,44 @@ export function otimizarDia(options: OpcoesOtimizacao): ParadaOtimizada[] {
   if (!result) return [];
   const candidates = (options.candidatos ?? []).filter((p) => !selected.some((s) => s.id === p.id) && p.grupo !== 'gastronomia');
   while (result.length < 8) {
-    let inserted = false;
+    let bestInsertion: { index: number; candidate: POI; score: number } | null = null;
     for (let i = 0; i < result.length; i++) {
       const previous = i === 0 ? null : result[i - 1];
       const next = result[i];
       const previousEnd = previous?.fimMin ?? options.inicioMin;
-      const gap = next.inicioMin - previousEnd - options.deslocamentoMin(previous, next);
+      const baseTravel = options.deslocamentoMin(previous, next);
+      const gap = next.inicioMin - previousEnd - baseTravel;
       if (gap <= 45) continue;
-      const feasible = candidates.filter((candidate) => {
+      for (const candidate of candidates) {
         const travelIn = options.deslocamentoMin(previous, candidate);
         const travelOut = options.deslocamentoMin(candidate, next);
+        const extraDesloc = travelIn + travelOut - baseTravel;
+        if (!candidate.iconePrincipal && extraDesloc > 25) continue;
         const start = previousEnd + travelIn;
         const end = start + candidate.tempoVisitaMin + travelOut;
-        if (end > next.inicioMin || isSunsetSensitive(candidate) && options.data && start + candidate.tempoVisitaMin > porDoSolMinutos(options.data, candidate.lat, candidate.lng)) return false;
+        if (end > next.inicioMin || isSunsetSensitive(candidate) && options.data && start + candidate.tempoVisitaMin > porDoSolMinutos(options.data, candidate.lat, candidate.lng)) continue;
         const hours = candidate.openingHoursRaw ? evalOpeningHoursForDay(candidate.openingHoursRaw, options.data ?? new Date().toISOString().slice(0, 10), candidate.pais ?? '', candidate.estado ?? '') : null;
-        if (hours?.estado === 'fechado') return false;
-        if (hours?.estado === 'aberto' && !hours.intervalos.some((slot) => start >= (parseClock(slot.abre) ?? 0) && start + candidate.tempoVisitaMin <= (parseClock(slot.fecha) ?? 1440) + (slot.fechaDiaSeguinte ? 1440 : 0))) return false;
-        return true;
-      }).sort((a, b) => options.deslocamentoMin(previous, a) + options.deslocamentoMin(a, next) - options.deslocamentoMin(previous, b) - options.deslocamentoMin(b, next));
-      if (feasible.length) {
-        const candidate = feasible[0];
-        selected.splice(Math.min(i, selected.length), 0, candidate);
-        candidates.splice(candidates.findIndex((p) => p.id === candidate.id), 1);
-        const recalculated = calcularOrdem(selected, options);
-        if (recalculated) { result = recalculated; inserted = true; break; }
-        selected = selected.filter((p) => p.id !== candidate.id);
+        if (hours?.estado === 'fechado') continue;
+        if (hours?.estado === 'aberto' && !hours.intervalos.some((slot) => start >= (parseClock(slot.abre) ?? 0) && start + candidate.tempoVisitaMin <= (parseClock(slot.fecha) ?? 1440) + (slot.fechaDiaSeguinte ? 1440 : 0))) continue;
+        const valorRelevancia = Math.min(candidate.destaque ?? 0, 25) * 1.6 + (candidate.iconePrincipal ? 18 : 0);
+        const penalidadeClima = penalidadeHorarioClima(candidate, start, start + candidate.tempoVisitaMin, options.previsaoDia);
+        const score = extraDesloc + penalidadeClima - valorRelevancia;
+        if (!bestInsertion || score < bestInsertion.score) {
+          bestInsertion = { index: i, candidate, score };
+        }
       }
     }
-    if (!inserted) break;
+    if (!bestInsertion) break;
+    const { index: i, candidate } = bestInsertion;
+    const candIdx = candidates.findIndex((p) => p.id === candidate.id);
+    candidates.splice(candIdx, 1);
+    selected.splice(Math.min(i, selected.length), 0, candidate);
+    const recalculated = calcularOrdem(selected, options);
+    if (recalculated) {
+      result = recalculated;
+    } else {
+      selected = selected.filter((p) => p.id !== candidate.id);
+    }
   }
   return result;
 }

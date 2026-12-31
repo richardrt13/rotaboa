@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ORS_MATRIX_MAX_POINTS,
   buildOrsLayersParam,
   extractOrsLegCoordinates,
   mapOrsFeatureToSuggestion,
@@ -63,6 +64,8 @@ test('extracts exact leg coordinates using ORS segment way_points with fallback'
 });
 
 test('validates ORS matrix duration grid dimensions', () => {
+  assert.equal(ORS_MATRIX_MAX_POINTS, 50);
+  assert.ok(ORS_MATRIX_MAX_POINTS * ORS_MATRIX_MAX_POINTS <= 3500);
   assert.deepEqual(validateOrsMatrixDurations([[0, 120], [130, 0]], 2), [[0, 120], [130, 0]]);
   assert.equal(validateOrsMatrixDurations([[0, 120]], 2), null);
   assert.equal(validateOrsMatrixDurations([[0], [130, 0]], 2), null);

@@ -73,6 +73,7 @@ import {
   pickBestNominatimIconCandidate,
   type NominatimCandidate,
 } from '../src/lib/nominatimIconMatch.js';
+import { calcularBonusPreferencia } from '../src/lib/preferenceScoring.js';
 
 const ICONIC_SCHEMA = {
   type: 'OBJECT',
@@ -572,9 +573,10 @@ async function resolveIconicPois(
   return results;
 }
 
-function scorePoi(p: PoiResult, originLat: number, originLng: number): number {
+function scorePoi(p: PoiResult, originLat: number, originLng: number, preferencia?: string): number {
   const distKm = haversineM(originLat, originLng, p.lat, p.lng) / 1000;
-  return p.destaque - distKm * 0.25;
+  const bonusPref = calcularBonusPreferencia(p, preferencia);
+  return p.destaque + bonusPref - distKm * 0.25;
 }
 
 export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
@@ -592,6 +594,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const cidade = getParam(req, 'cidade')?.trim() ?? '';
   const paisParam = getParam(req, 'pais');
   const estadoParam = getParam(req, 'estado');
+  const prefParam = getParam(req, 'pref')?.trim() ?? '';
   const diasParam = Math.min(30, Math.max(1, Math.round(Number(getParam(req, 'dias') || 1))));
   const radiusParam = Number(getParam(req, 'radius') || 10000);
   const radiusM = Math.min(14000, Math.max(4000, Number.isFinite(radiusParam) ? radiusParam : 10000));
@@ -731,8 +734,8 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       else atracoesOsm.push(poi);
     }
 
-    atracoesOsm.sort((a, b) => scorePoi(b, activeLat, activeLng) - scorePoi(a, activeLat, activeLng));
-    gastronomiaOsm.sort((a, b) => scorePoi(b, activeLat, activeLng) - scorePoi(a, activeLat, activeLng));
+    atracoesOsm.sort((a, b) => scorePoi(b, activeLat, activeLng, prefParam) - scorePoi(a, activeLat, activeLng, prefParam));
+    gastronomiaOsm.sort((a, b) => scorePoi(b, activeLat, activeLng, prefParam) - scorePoi(a, activeLat, activeLng, prefParam));
 
     const maxAtrOsm = diasParam >= 8 ? 30 : diasParam >= 4 ? 22 : 14;
     const maxGasOsm = diasParam >= 8 ? 26 : diasParam >= 4 ? 18 : 12;

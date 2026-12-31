@@ -8,6 +8,7 @@ import {
   duracaoRecomendada,
   haversineMetros,
 } from '@/lib/travelComparison';
+import { ORS_MATRIX_MAX_POINTS } from '@/lib/orsHelpers';
 import type {
   AlgoritmoStatus,
   CidadeSelecionada,
@@ -103,17 +104,22 @@ async function fetchMatrixDurations(
 }
 
 async function loadMatrixTravel(origin: OrigemSelecionada, pois: POI[], candidates = pois) {
-  const obrigatorias = pois.slice(0, 49);
+  const maxPois = ORS_MATRIX_MAX_POINTS - 1;
+  const obrigatorias = pois.slice(0, maxPois);
   const adicionais = candidates
     .filter((candidate) => !obrigatorias.some((poi) => poi.id === candidate.id))
-    .sort((a, b) => haversineMinutes(origin, a) - haversineMinutes(origin, b));
-  const pool = [...obrigatorias, ...adicionais].slice(0, 49);
+    .sort((a, b) => {
+      const score = (p: POI) =>
+        (p.iconePrincipal ? 40 : 0) + (p.destaque ?? 0) - haversineMinutes(origin, p) * 0.4;
+      return score(b) - score(a);
+    });
+  const pool = [...obrigatorias, ...adicionais].slice(0, maxPois);
   const points = [origin, ...pool];
   const fallback = (a: POI | null, b: POI | null) => haversineMinutes(a ?? origin, b ?? origin);
   const locations = points.map((p) => [p.lng, p.lat] as [number, number]);
   const [driveDurations, walkDurations] = await Promise.all([
     fetchMatrixDurations(locations, 'carro'),
-    points.length <= 25 ? fetchMatrixDurations(locations, 'pe') : Promise.resolve(null),
+    fetchMatrixDurations(locations, 'pe'),
   ]);
   if (!driveDurations && !walkDurations) return fallback;
   const index = (poi: POI | null) => (poi ? pool.findIndex((p) => p.id === poi.id) + 1 : 0);
@@ -711,6 +717,7 @@ export const useRouteStore = create<RouteState>()(
           });
           if (cidade?.pais) poiParams.set('pais', cidade.pais);
           if (cidade?.estado) poiParams.set('estado', cidade.estado);
+          if (preferencia.trim()) poiParams.set('pref', preferencia.trim());
           const poiRes = await fetch(`/api/pois?${poiParams.toString()}`);
           if (!poiRes.ok) {
             let errMsg = 'Não foi possível consultar os lugares desta região.';
