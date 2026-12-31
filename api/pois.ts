@@ -65,6 +65,10 @@ const FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 import { evalOpeningHoursForDay } from '../src/lib/openingHours.js';
 import { matchIconWithOverpass } from '../src/lib/iconicOverpassMatch.js';
 import { buildOsmAddress, mergeOverpassTagsIntoIcon, normalizeCountryCode } from '../src/lib/poiIconMerge.js';
+import {
+  ICON_MAX_DISTANCE_M,
+  shouldRecenterOverpass,
+} from '../src/lib/poiCentroid.js';
 
 const ICONIC_SCHEMA = {
   type: 'OBJECT',
@@ -378,7 +382,7 @@ async function geocodeNominatim(
   if (cached) {
     const lat = cached.lat;
     const lng = cached.lon;
-    if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
+    if (haversineM(centerLat, centerLng, lat, lng) > ICON_MAX_DISTANCE_M) return null;
     const addrParts = (cached.display_name ?? '').split(',').map((s) => s.trim()).slice(1, 3).join(', ');
     const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
     const pais = normalizeCountryCode(cached.pais) ?? destinoPais;
@@ -407,8 +411,8 @@ async function geocodeNominatim(
     };
   }
 
-  const latDelta = 0.25; // ~28km
-  const lngDelta = 0.32;
+  const latDelta = 0.55; // ~61km (cobre metrópoles com centroide afastado)
+  const lngDelta = 0.65;
   const viewbox = [
     (centerLng - lngDelta).toFixed(4),
     (centerLat + latDelta).toFixed(4),
@@ -454,7 +458,7 @@ async function geocodeNominatim(
     const lat = Number(item.lat);
     const lng = Number(item.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
+    if (haversineM(centerLat, centerLng, lat, lng) > ICON_MAX_DISTANCE_M) return null;
 
     const openingHoursRaw = item.extratags?.opening_hours?.trim() || undefined;
     const pais = normalizeCountryCode(item.address?.country_code) ?? destinoPais;
@@ -504,12 +508,11 @@ async function resolveIconicPois(
   cidade: string,
   centerLat: number,
   centerLng: number,
-  dias: number,
+  seeds: IconicSeed[],
   elements: OverpassElement[],
   destinoPais?: string,
   destinoEstado?: string,
 ): Promise<PoiResult[]> {
-  const seeds = await fetchIconicSeeds(cidade, dias);
   if (seeds.length === 0) return [];
 
   const results: PoiResult[] = [];
@@ -521,7 +524,7 @@ async function resolveIconicPois(
     if (match) {
       const lat = match.lat;
       const lng = match.lng;
-      if (haversineM(centerLat, centerLng, lat, lng) > 25000) {
+      if (haversineM(centerLat, centerLng, lat, lng) > ICON_MAX_DISTANCE_M) {
         // Descarte o match distante e tente o geocodificador abaixo.
       } else {
         const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
@@ -606,14 +609,36 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
     const destinoPais = destino.pais;
     const destinoEstado = destino.estado ?? '';
 
-    // Overpass primeiro: necessario para pré-match de ícones pelo nome antes do Nominatim
-    const elements = await fetchOverpass(buildOverpassQuery(lat, lng, radiusM));
-    logOverpassLimits(elements);
+    // Busca Overpass inicial e lista de ícones do Gemini em paralelo para ganhar tempo
+    const [initialElements, seeds] = await Promise.all([
+      fetchOverpass(buildOverpassQuery(lat, lng, radiusM)),
+      cidade ? fetchIconicSeeds(cidade, diasParam) : Promise.resolve([]),
+    ]);
+    logOverpassLimits(initialElements);
 
     // Âncoras icônicas: casa com Overpass pelo nome; geocodifica só o que faltar (Nominatim com cache + 1 req/s)
     const icones = cidade
-      ? await resolveIconicPois(cidade, lat, lng, diasParam, elements, destinoPais, destinoEstado)
+      ? await resolveIconicPois(cidade, lat, lng, seeds, initialElements, destinoPais, destinoEstado)
       : [];
+
+    // Se o centro recebido (ex.: centroide municipal do Pelias) estiver longe do eixo real dos ícones,
+    // refaz o Overpass centrado na mediana dos ícones turísticos encontrados.
+    const recenter = shouldRecenterOverpass({ lat, lng }, icones);
+    let activeLat = lat;
+    let activeLng = lng;
+    let elements = initialElements;
+    if (recenter) {
+      console.info(
+        `[pois] recentrando Overpass para centro turístico (${recenter.lat.toFixed(4)}, ${recenter.lng.toFixed(4)}), deslocamento de ${(recenter.shiftM / 1000).toFixed(1)} km`,
+      );
+      const recenteredElements = await fetchOverpass(buildOverpassQuery(recenter.lat, recenter.lng, radiusM));
+      if (recenteredElements.length > 0) {
+        logOverpassLimits(recenteredElements);
+        elements = recenteredElements;
+        activeLat = recenter.lat;
+        activeLng = recenter.lng;
+      }
+    }
 
     const seenNames = new Set<string>();
     const mergedIcones: PoiResult[] = [];
@@ -706,8 +731,8 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       else atracoesOsm.push(poi);
     }
 
-    atracoesOsm.sort((a, b) => scorePoi(b, lat, lng) - scorePoi(a, lat, lng));
-    gastronomiaOsm.sort((a, b) => scorePoi(b, lat, lng) - scorePoi(a, lat, lng));
+    atracoesOsm.sort((a, b) => scorePoi(b, activeLat, activeLng) - scorePoi(a, activeLat, activeLng));
+    gastronomiaOsm.sort((a, b) => scorePoi(b, activeLat, activeLng) - scorePoi(a, activeLat, activeLng));
 
     const maxAtrOsm = diasParam >= 8 ? 30 : diasParam >= 4 ? 22 : 14;
     const maxGasOsm = diasParam >= 8 ? 26 : diasParam >= 4 ? 18 : 12;
@@ -735,6 +760,11 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       fonte: 'osm',
       iconesEncontrados: mergedIcones.length,
       totalEncontrado: mergedIcones.length + atracoesOsm.length + gastronomiaOsm.length,
+      centroUsado: {
+        lat: activeLat,
+        lng: activeLng,
+        recentralizado: Boolean(recenter && activeLat === recenter.lat && activeLng === recenter.lng),
+      },
     });
   } catch {
     return res.status(500).json({ error: 'Falha ao buscar pontos de interesse' });
