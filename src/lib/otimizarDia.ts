@@ -1,6 +1,7 @@
 import type { POI } from '../types';
 import tzlookup from '@photostructure/tz-lookup';
 import { evalOpeningHoursForDay } from './openingHours.ts';
+import { penalidadeHorarioClima, type PrevisaoDia } from './weatherPlanning.ts';
 
 export type Refeicao = 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
 export type MinutosPorTrecho = (a: POI | null, b: POI | null) => number;
@@ -19,6 +20,7 @@ export interface OpcoesOtimizacao {
   retornaOrigem: boolean;
   deslocamentoMin: MinutosPorTrecho;
   data?: string;
+  previsaoDia?: PrevisaoDia;
 }
 
 const JANELAS: Record<Exclude<Refeicao, 'nenhuma'>, [number, number]> = {
@@ -189,7 +191,7 @@ function calcularOrdem(pois: POI[], options: OpcoesOtimizacao): ParadaOtimizada[
       if (comida(poi)) { comidaAnterior = { ...poi, refeicao, inicioMin: inicio, fimMin: fim }; atracaoEntreComidas = false; }
       else if (comidaAnterior) atracaoEntreComidas = true;
       agenda.push({ ...poi, refeicao, inicioMin: inicio, fimMin: fim });
-      custo += desloc + (inicio - chegada);
+      custo += desloc + (inicio - chegada) + penalidadeHorarioClima(poi, inicio, fim, options.previsaoDia);
       cursor = fim;
       prev = poi;
     }

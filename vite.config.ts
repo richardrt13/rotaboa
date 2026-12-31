@@ -42,6 +42,7 @@ function localApiPlugin(): Plugin {
         '/api/pois': '/api/pois.ts',
         '/api/route': '/api/route.ts',
         '/api/matrix': '/api/matrix.ts',
+        '/api/weather': '/api/weather.ts',
         '/api/curate': '/api/curate.ts',
         '/api/curiosities': '/api/curiosities.ts',
       };

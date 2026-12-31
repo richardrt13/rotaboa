@@ -142,6 +142,8 @@ export interface ResultadoRota {
   trechos?: TrechoRota[];
   paradasComHorario: ParadaComHorario[];
   tempoLivre?: Array<{ inicioMin: number; fimMin: number }>;
+  clima?: import('../lib/weatherPlanning').PrevisaoDia;
+  sugestaoClima?: import('../lib/weatherPlanning').SugestaoTrocaClima | null;
   fontePois: 'osm' | 'mapbox';
   fonteTrajeto: 'ors_directions' | 'mapbox_directions' | 'estimativa_linear';
 }
