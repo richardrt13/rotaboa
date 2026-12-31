@@ -153,6 +153,7 @@ export interface ResultadoViagem {
   curadoPorIA: boolean;
   modeloIA?: string;
   fontePois: 'osm' | 'mapbox';
+  aviso?: string;
   dias: ResultadoRota[];
 }
 

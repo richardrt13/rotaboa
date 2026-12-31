@@ -14,6 +14,7 @@ interface VercelLikeRes {
 import { evalOpeningHoursForDay } from '../src/lib/openingHours.js';
 import { buildGeminiHeliumRequest } from '../src/lib/geminiHeliumRequest.js';
 import { buildCompactPoisForCurate } from '../src/lib/curateHours.js';
+import { CURATE_MODEL_CHAIN, computeModelTimeoutMs } from '../src/lib/curateBudget.js';
 
 interface CandidatePOI {
   id: string;
@@ -76,12 +77,6 @@ interface CuratedTripResponse {
   resumoViagem: string;
   dias: CuratedDay[];
 }
-
-const MODEL_CHAIN: Array<{ name: string; timeoutMs: number }> = [
-  { name: 'gemini-helium', timeoutMs: 80000 },
-  { name: 'gemini-3.5-flash-lite', timeoutMs: 30000 },
-  { name: 'gemini-3.1-flash-lite', timeoutMs: 30000 },
-];
 
 const RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -213,11 +208,18 @@ Regras obrigatórias:
     candidatosReais: compactPois,
   });
 
+  const requestStartedAt = Date.now();
   let lastError = 'Falha ao consultar Gemini';
 
-  for (const candidate of MODEL_CHAIN) {
+  for (const candidate of CURATE_MODEL_CHAIN) {
+    const timeoutMs = computeModelTimeoutMs(requestStartedAt, Date.now(), candidate.timeoutMs);
+    if (timeoutMs <= 0) {
+      lastError = 'Orçamento de tempo esgotado antes de concluir a curadoria';
+      break;
+    }
+
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), candidate.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const isHelium = candidate.name === 'gemini-helium';

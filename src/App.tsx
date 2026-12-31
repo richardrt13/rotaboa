@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Clock,
   LocateFixed,
@@ -17,13 +17,18 @@ import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { LocationField } from '@/components/LocationField';
-import { CuriositiesCard } from '@/components/CuriositiesCard';
-import { MapCanvas } from '@/components/MapCanvas';
 import { buildTripDays } from '@/lib/tripDays';
 import { alternativasProximas } from '@/lib/routeEditing';
 import { horaTerminoRota } from '@/lib/routeSummary';
 import { useRouteStore } from '@/state/routeStore';
 import type { SugestaoLugar } from '@/types';
+
+const MapCanvas = lazy(() =>
+  import('@/components/MapCanvas').then((m) => ({ default: m.MapCanvas })),
+);
+const CuriositiesCard = lazy(() =>
+  import('@/components/CuriositiesCard').then((m) => ({ default: m.CuriositiesCard })),
+);
 
 function formatarDuracao(min: number): string {
   if (min < 60) return `${min} min`;
@@ -243,7 +248,13 @@ export default function App() {
   return (
     <GlassSurfaceProvider surface="hybrid">
       <div className="relative h-screen w-screen overflow-hidden bg-zinc-100 text-zinc-900">
-        <MapCanvas panelOpen={painelAberto} />
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-0 h-full w-full bg-zinc-200" aria-hidden />
+          }
+        >
+          <MapCanvas panelOpen={painelAberto} />
+        </Suspense>
 
         {/* Barra superior direita com status e controles (oculta durante geração para evitar duplicidade) */}
         {!processando && (statusPillTexto || resultadoAlgoritmo) && (
@@ -301,13 +312,15 @@ export default function App() {
 
         {/* Cartão flutuante de curiosidades em Liquid Glass no centro superior */}
         {processando && (
-          <CuriositiesCard
-            cidade={cidade?.nome || ''}
-            etapaTexto={etapaTexto}
-            segundos={segundosPensando}
-            curiosidades={curiosidades}
-            carregandoCuriosidades={curiosidadesCarregando}
-          />
+          <Suspense fallback={null}>
+            <CuriositiesCard
+              cidade={cidade?.nome || ''}
+              etapaTexto={etapaTexto}
+              segundos={segundosPensando}
+              curiosidades={curiosidades}
+              carregandoCuriosidades={curiosidadesCarregando}
+            />
+          </Suspense>
         )}
 
         {/* Painel lateral adaptativo — ocultado automaticamente durante a geração */}
@@ -557,6 +570,14 @@ export default function App() {
                       <p className="text-[11px] leading-relaxed text-zinc-600">
                         {resultadoViagem.resumoViagem}
                       </p>
+                    )}
+                    {resultadoViagem.aviso && (
+                      <div
+                        role="status"
+                        className="mt-1.5 rounded-xl bg-amber-50/90 px-2.5 py-2 text-[11px] leading-snug text-amber-900 ring-1 ring-amber-900/15"
+                      >
+                        {resultadoViagem.aviso}
+                      </div>
                     )}
                   </div>
 
