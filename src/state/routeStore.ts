@@ -3,6 +3,8 @@ import { persist } from 'zustand/middleware';
 import { buildTripDays, defaultTripDates } from '@/lib/tripDays';
 import { curarDiasEmLotes, type BatchCurateResult } from '@/lib/curateBatches';
 import { restoreRouteSnapshot } from '@/lib/routePersistence';
+import { MAX_PARADAS_DIA, garantirLugaresObrigatoriosNosDias } from '@/lib/routeEditing';
+import { clearShareHashFromWindow, type DecodedShareState } from '@/lib/routeShare';
 import {
   construirComparativo,
   duracaoRecomendada,
@@ -32,6 +34,7 @@ interface RouteState {
   preferencia: string;
 
   pois: POI[];
+  lugaresObrigatorios: POI[];
   paradaFocadaId: string | null;
 
   curiosidades: CuriosidadeCidade[];
@@ -44,6 +47,7 @@ interface RouteState {
   resultadoAlgoritmo: ResultadoRota | null;
   faseAnimacao: FaseAnimacao;
   animacaoToken: number;
+  rotaCompartilhadaAtiva: boolean;
 
   setCidade: (cidade: CidadeSelecionada | null) => void;
   setOrigem: (origem: OrigemSelecionada | null) => void;
@@ -55,9 +59,13 @@ interface RouteState {
   setPreferencia: (valor: string) => void;
   setParadaFocadaId: (id: string | null) => void;
   setFaseAnimacao: (fase: FaseAnimacao) => void;
+  adicionarLugarObrigatorio: (poi: POI) => void;
+  removerLugarObrigatorio: (poiId: string) => void;
   selecionarDia: (idx: number) => void;
+  adicionarParada: (poi: POI) => Promise<{ ok: boolean; erro?: string }>;
   removerParada: (poiId: string) => Promise<boolean>;
   trocarParada: (poiId: string, replacementPoiId: string) => Promise<boolean>;
+  aplicarRoteiroCompartilhado: (snapshot: DecodedShareState) => void;
   atualizarClima: () => Promise<void>;
   aceitarSugestaoClima: () => Promise<boolean>;
   descartarSugestaoClima: () => void;
@@ -281,6 +289,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
         chegadaFormatada: formatHHMM(chegada),
         saidaFormatada: formatHHMM(saida),
         horarioDesconhecido: isHorarioDesconhecido(parada.openingHoursRaw, horarios?.estado, parada.abre, parada.fecha),
+        obrigatoria: Boolean(parada.obrigatoria),
       });
     }
     if (invalidIds.size) {
@@ -397,6 +406,7 @@ async function editarParadaAtiva(input: {
       motivo: stop.poiId === input.poiId && replacement ? '' : stop.motivo,
       isHiddenGem: stop.poiId === input.poiId && replacement ? Boolean(source.potencialJoia) : stop.isHiddenGem,
       refeicao: stop.refeicao ?? 'nenhuma',
+      obrigatoria: Boolean(stop.obrigatoria),
     });
   }
 
@@ -462,6 +472,143 @@ async function editarParadaAtiva(input: {
   }
 }
 
+async function adicionarParadaAtiva(input: {
+  get: () => RouteState;
+  set: RouteSetter;
+  poi: POI;
+}): Promise<{ ok: boolean; erro?: string }> {
+  const state = input.get();
+  const trip = state.resultadoViagem;
+  const baseDay = state.resultadoAlgoritmo;
+  if (!trip || !baseDay) {
+    return { ok: false, erro: 'Gere um roteiro antes de adicionar uma parada.' };
+  }
+  if (baseDay.paradasComHorario.length >= MAX_PARADAS_DIA) {
+    return {
+      ok: false,
+      erro: `Limite de ${MAX_PARADAS_DIA} paradas neste dia. Remova ou troque uma parada antes de adicionar outra.`,
+    };
+  }
+  if (baseDay.paradasComHorario.some((stop) => stop.poiId === input.poi.id)) {
+    return { ok: false, erro: 'Este lugar já está no roteiro deste dia.' };
+  }
+  const origin =
+    state.origem ??
+    (state.cidade ? { lat: state.cidade.lat, lng: state.cidade.lng, nome: state.cidade.nomeCompleto } : null);
+  if (!origin) {
+    return { ok: false, erro: 'Ponto de partida indefinido para recalcular o dia.' };
+  }
+
+  const novoPoi: POI = {
+    ...input.poi,
+    obrigatoria: true,
+    iconePrincipal: true,
+    refeicao: input.poi.refeicao ?? 'nenhuma',
+  };
+  const sourcePois = state.pois.some((p) => p.id === novoPoi.id)
+    ? state.pois.map((p) => (p.id === novoPoi.id ? { ...p, ...novoPoi } : p))
+    : [...state.pois, novoPoi];
+
+  const plannedStops: POI[] = [];
+  for (const stop of baseDay.paradasComHorario) {
+    const source = sourcePois.find((poi) => poi.id === stop.poiId);
+    if (!source) continue;
+    plannedStops.push({
+      ...source,
+      tempoVisitaMin: stop.tempoVisitaMin,
+      papel: stop.papel,
+      motivo: stop.motivo,
+      isHiddenGem: stop.isHiddenGem,
+      refeicao: stop.refeicao ?? 'nenhuma',
+      obrigatoria: Boolean(stop.obrigatoria),
+    });
+  }
+  plannedStops.push(novoPoi);
+
+  try {
+    const [{ otimizarDia }, travel] = await Promise.all([
+      import('@/lib/otimizarDia'),
+      loadMatrixTravel(origin, plannedStops, sourcePois),
+    ]);
+    const optimized = otimizarDia({
+      pois: plannedStops,
+      candidatos: sourcePois,
+      inicioMin: parseHHMM(baseDay.horaInicio),
+      fimMin: parseHHMM(baseDay.horaFim),
+      data: baseDay.data,
+      retornaOrigem: baseDay.retornaOrigem,
+      deslocamentoMin: travel,
+      previsaoDia: baseDay.clima,
+    });
+    if (!optimized.some((stop) => stop.id === novoPoi.id)) {
+      return {
+        ok: false,
+        erro: 'Não foi possível encaixar este lugar na janela de horários deste dia. Tente outro dia ou remova uma parada.',
+      };
+    }
+    const ordered = optimized.map((poi) => ({
+      ...poi,
+      inicioSugeridoMin: poi.inicioMin,
+      obrigatoria: Boolean(poi.obrigatoria || poi.id === novoPoi.id),
+    }));
+    const workerResult = await runDayWorker({
+      origem: origin,
+      cidade: state.cidade?.nome ?? origin.nome,
+      tempoOrcamentoMin: parseHHMM(baseDay.horaFim) - parseHHMM(baseDay.horaInicio),
+      horaInicio: baseDay.horaInicio,
+      data: baseDay.data,
+      retornaOrigem: baseDay.retornaOrigem,
+      manterOrdemCurada: true,
+      pois: ordered,
+      candidatosTotais: sourcePois,
+    });
+    const recalculated = await enrichWithDirections({
+      ...workerResult,
+      numeroDia: baseDay.numeroDia,
+      data: baseDay.data,
+      rotuloDia: baseDay.rotuloDia,
+      tipoDia: baseDay.tipoDia,
+      horaInicio: baseDay.horaInicio,
+      horaFim: baseDay.horaFim,
+      titulo: baseDay.titulo,
+      resumo: baseDay.resumo,
+      curadoPorIA: baseDay.curadoPorIA,
+      modeloIA: baseDay.modeloIA,
+      fontePois: baseDay.fontePois,
+      ...(baseDay.clima ? { clima: baseDay.clima } : {}),
+    });
+
+    if (!recalculated.paradasComHorario.some((stop) => stop.poiId === novoPoi.id)) {
+      return {
+        ok: false,
+        erro: 'Com os tempos reais de deslocamento, este lugar não coube nos horários deste dia.',
+      };
+    }
+
+    input.set((current) => {
+      const activeIndex = current.diaAtivoIdx;
+      const dias = [...(current.resultadoViagem?.dias ?? [])];
+      const dayIndex = dias.findIndex((day) => day.id === baseDay.id);
+      if (dayIndex < 0) return {};
+      dias[dayIndex] = recalculated;
+      const nextTrip = { ...current.resultadoViagem!, dias };
+      const jaObrigatorio = current.lugaresObrigatorios.some((p) => p.id === novoPoi.id);
+      return {
+        pois: sourcePois,
+        lugaresObrigatorios: jaObrigatorio ? current.lugaresObrigatorios : [...current.lugaresObrigatorios, novoPoi],
+        resultadoViagem: nextTrip,
+        resultadoAlgoritmo: dias[activeIndex] ?? recalculated,
+        paradaFocadaId: novoPoi.id,
+        faseAnimacao: 'executando',
+        animacaoToken: current.animacaoToken + 1,
+      };
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false, erro: 'Falha ao recalcular o dia com o novo lugar.' };
+  }
+}
+
 const defaults = defaultTripDates();
 
 export const useRouteStore = create<RouteState>()(
@@ -477,6 +624,7 @@ export const useRouteStore = create<RouteState>()(
       preferencia: '',
 
       pois: [],
+      lugaresObrigatorios: [],
       paradaFocadaId: null,
 
       curiosidades: [],
@@ -489,6 +637,7 @@ export const useRouteStore = create<RouteState>()(
       resultadoAlgoritmo: null,
       faseAnimacao: 'parado',
       animacaoToken: 0,
+      rotaCompartilhadaAtiva: false,
 
       setCidade: (cidade) => set({ cidade }),
       setOrigem: (origem) => set({ origem }),
@@ -500,6 +649,20 @@ export const useRouteStore = create<RouteState>()(
       setPreferencia: (preferencia) => set({ preferencia }),
       setParadaFocadaId: (paradaFocadaId) => set({ paradaFocadaId }),
       setFaseAnimacao: (faseAnimacao) => set({ faseAnimacao }),
+
+      adicionarLugarObrigatorio: (poi) => {
+        const marcado: POI = { ...poi, obrigatoria: true, iconePrincipal: true };
+        set((s) => {
+          if (s.lugaresObrigatorios.some((item) => item.id === marcado.id)) return {};
+          return { lugaresObrigatorios: [...s.lugaresObrigatorios, marcado] };
+        });
+      },
+
+      removerLugarObrigatorio: (poiId) => {
+        set((s) => ({
+          lugaresObrigatorios: s.lugaresObrigatorios.filter((item) => item.id !== poiId),
+        }));
+      },
 
       selecionarDia: (idx) => {
         const { resultadoViagem } = get();
@@ -518,8 +681,34 @@ export const useRouteStore = create<RouteState>()(
         }));
       },
 
+      adicionarParada: async (poi) => adicionarParadaAtiva({ get, set, poi }),
       removerParada: async (poiId) => editarParadaAtiva({ get, set, poiId }),
       trocarParada: async (poiId, replacementPoiId) => editarParadaAtiva({ get, set, poiId, replacementPoiId }),
+
+      aplicarRoteiroCompartilhado: (snapshot) => {
+        set({
+          cidade: snapshot.cidade,
+          origem: snapshot.origem,
+          dataChegada: snapshot.dataChegada,
+          horaChegada: snapshot.horaChegada,
+          dataPartida: snapshot.dataPartida,
+          horaPartida: snapshot.horaPartida,
+          retornaOrigem: snapshot.retornaOrigem,
+          preferencia: snapshot.preferencia,
+          pois: snapshot.pois,
+          lugaresObrigatorios: snapshot.lugaresObrigatorios,
+          resultadoViagem: snapshot.resultadoViagem,
+          diaAtivoIdx: snapshot.diaAtivoIdx,
+          resultadoAlgoritmo: snapshot.resultadoViagem.dias[snapshot.diaAtivoIdx] ?? snapshot.resultadoViagem.dias[0] ?? null,
+          paradaFocadaId: null,
+          algoritmoStatus: 'concluido',
+          algoritmoErro: null,
+          curiosidades: [],
+          curiosidadesCarregando: false,
+          faseAnimacao: 'concluido',
+          rotaCompartilhadaAtiva: true,
+        });
+      },
 
       atualizarClima: async () => {
         const state = get();
@@ -628,6 +817,7 @@ export const useRouteStore = create<RouteState>()(
           horaPartida,
           retornaOrigem,
           preferencia,
+          lugaresObrigatorios,
         } = get();
 
         const pontoBase =
@@ -664,6 +854,7 @@ export const useRouteStore = create<RouteState>()(
 
         const nomeCidade = cidade?.nome || pontoBase.nome.split(',')[0] || 'seu destino';
 
+        clearShareHashFromWindow();
         set({
           algoritmoStatus: 'buscando_pois',
           algoritmoErro: null,
@@ -675,6 +866,7 @@ export const useRouteStore = create<RouteState>()(
           faseAnimacao: 'parado',
           curiosidades: [],
           curiosidadesCarregando: true,
+          rotaCompartilhadaAtiva: false,
         });
 
         // Dispara em paralelo o modelo leve para curiosidades da cidade durante o carregamento
@@ -730,7 +922,12 @@ export const useRouteStore = create<RouteState>()(
             throw new Error(errMsg);
           }
           const poiData = (await poiRes.json()) as { pois?: POI[]; fonte?: 'osm' | 'mapbox' };
-          const pois = poiData.pois ?? [];
+          const poisBuscados = poiData.pois ?? [];
+          const obrigatoriosIds = new Set(lugaresObrigatorios.map((p) => p.id));
+          const pois = [
+            ...lugaresObrigatorios.map((p) => ({ ...p, obrigatoria: true, iconePrincipal: true })),
+            ...poisBuscados.filter((p) => !obrigatoriosIds.has(p.id)),
+          ];
 
           if (pois.length === 0) {
             set({
@@ -789,8 +986,9 @@ export const useRouteStore = create<RouteState>()(
               weatherPromise,
             ]);
           const diasProximos = redistribuirParadasPorProximidade(curadoriaResultado.diasCurados);
+          const diasComObrigatorios = garantirLugaresObrigatoriosNosDias(diasProximos, lugaresObrigatorios);
           const diasCurados = redistribuirDiasPorClima(
-            diasProximos,
+            diasComObrigatorios,
             previsoesPorDia,
             (poi, dateISO) =>
               Boolean(
@@ -899,8 +1097,10 @@ export const useRouteStore = create<RouteState>()(
       },
 
       reiniciar: () => {
+        clearShareHashFromWindow();
         set({
           pois: [],
+          lugaresObrigatorios: [],
           paradaFocadaId: null,
           curiosidades: [],
           curiosidadesCarregando: false,
@@ -910,6 +1110,7 @@ export const useRouteStore = create<RouteState>()(
           diaAtivoIdx: 0,
           resultadoAlgoritmo: null,
           faseAnimacao: 'parado',
+          rotaCompartilhadaAtiva: false,
         });
       },
     }),
@@ -940,6 +1141,7 @@ export const useRouteStore = create<RouteState>()(
         resultadoViagem: state.resultadoViagem,
         diaAtivoIdx: state.diaAtivoIdx,
         pois: state.pois,
+        lugaresObrigatorios: state.lugaresObrigatorios,
       }),
     },
   ),

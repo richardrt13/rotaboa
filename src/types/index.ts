@@ -70,6 +70,7 @@ export interface POI {
   refeicao?: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
   conferirHorarioFeriado?: boolean;
   inicioSugeridoMin?: number;
+  obrigatoria?: boolean;
 }
 
 export interface PassoAnimacao {
@@ -110,6 +111,7 @@ export interface ParadaComHorario {
   pais?: string;
   estado?: string;
   horarioDesconhecido?: boolean;
+  obrigatoria?: boolean;
 }
 
 export interface TrechoRota {

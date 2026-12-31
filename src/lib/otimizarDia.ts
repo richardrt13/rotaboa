@@ -207,23 +207,30 @@ function parseClock(value: string): number | undefined {
   return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : undefined;
 }
 
+function priorizarObrigatorias(pois: POI[], limite = 8): POI[] {
+  if (pois.length <= limite) return [...pois];
+  const obrigatorias = pois.filter((p) => p.obrigatoria);
+  const opcionais = pois.filter((p) => !p.obrigatoria);
+  return [...obrigatorias, ...opcionais].slice(0, limite);
+}
+
 export function otimizarDia(options: OpcoesOtimizacao): ParadaOtimizada[] {
-  let selected = options.pois.slice(0, 8);
+  let selected = priorizarObrigatorias(options.pois, 8);
   const mealsThatCannotStart = (items: POI[]) => items.filter((p) => {
     const refeicao = p.refeicao;
     if (!refeicao || refeicao === 'nenhuma') return false;
     const [, end] = JANELAS[refeicao];
     return options.inicioMin > end || options.fimMin < JANELAS[refeicao][0] + Math.max(15, p.tempoVisitaMin || 35);
   });
-  selected = selected.filter((p) => !mealsThatCannotStart([p]).length);
+  selected = selected.filter((p) => p.obrigatoria || !mealsThatCannotStart([p]).length);
   let result = calcularOrdem(selected, options);
-  if (!result && selected.some((poi) => poi.refeicao === 'cafe')) {
-    selected = selected.filter((poi) => poi.refeicao !== 'cafe');
+  if (!result && selected.some((poi) => poi.refeicao === 'cafe' && !poi.obrigatoria)) {
+    selected = selected.filter((poi) => poi.refeicao !== 'cafe' || poi.obrigatoria);
     result = calcularOrdem(selected, options);
   }
   while (!result && selected.length > 1) {
     const removable = selected
-      .filter((p) => p.refeicao !== 'almoco' && p.refeicao !== 'jantar')
+      .filter((p) => p.refeicao !== 'almoco' && p.refeicao !== 'jantar' && !p.obrigatoria)
       .sort(
         (a, b) =>
           (Number(Boolean(a.iconePrincipal)) * 100 + (a.destaque ?? 0)) -

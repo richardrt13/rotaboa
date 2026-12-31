@@ -8,4 +8,6 @@ test('API endpoints use isolated rate-limit scopes so matrix/weather do not exha
   assert.match(readFileSync('api/curiosities.ts', 'utf8'), /scope:\s*'curiosities'/);
   assert.match(readFileSync('api/weather.ts', 'utf8'), /scope:\s*'weather'/);
   assert.match(readFileSync('api/matrix.ts', 'utf8'), /scope:\s*'matrix'/);
+  assert.match(readFileSync('api/trips.ts', 'utf8'), /scope:\s*'trips'/);
+  assert.match(readFileSync('api/trips.ts', 'utf8'), /scope:\s*'trips_read'/);
 });
