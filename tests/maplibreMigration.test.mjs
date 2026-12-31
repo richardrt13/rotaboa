@@ -12,6 +12,8 @@ test('uses MapLibre GL with OpenFreeMap attribution and no active Mapbox API cal
   const store = readFileSync('src/state/routeStore.ts', 'utf8');
 
   assert.match(mapCanvas, /from 'maplibre-gl'/);
+  assert.match(mapCanvas, /setWorkerUrl\(workerUrl\)/);
+  assert.match(mapCanvas, /maplibre-gl-worker\.mjs\?worker&url/);
   assert.match(mapCanvas, /tiles\.openfreemap\.org\/styles\//);
   assert.match(mapCanvas, /OpenFreeMap/);
   assert.match(mapCanvas, /OpenStreetMap contributors/);

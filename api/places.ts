@@ -3,7 +3,7 @@ import {
   mapOrsFeatureToSuggestion,
   type OrsGeocodeFeature,
 } from '../src/lib/orsHelpers.js';
-import { termosConferem } from '../src/lib/searchTerms.js';
+import { filtrarSugestoesRelevantes } from '../src/lib/searchTerms.js';
 
 interface VercelLikeReq {
   query: Record<string, string | string[] | undefined>;
@@ -64,21 +64,40 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   const endpoint = isAutocomplete ? 'autocomplete' : 'search';
-  const url = `https://api.heigit.org/pelias/v1/${endpoint}?${params.toString()}`;
-
-  try {
+  const fetchPelias = async (ep: 'autocomplete' | 'search') => {
+    const url = `https://api.heigit.org/pelias/v1/${ep}?${params.toString()}`;
     const response = await fetch(url, {
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) {
-      return res.status(response.status).json({ error: 'Falha ao consultar OpenRouteService Geocoding' });
+      return { ok: false as const, status: response.status, features: [] as OrsGeocodeFeature[] };
+    }
+    const data = (await response.json()) as { features?: OrsGeocodeFeature[] };
+    return { ok: true as const, status: 200, features: data.features ?? [] };
+  };
+
+  try {
+    let result = await fetchPelias(endpoint);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: 'Falha ao consultar OpenRouteService Geocoding' });
     }
 
-    const data = (await response.json()) as { features?: OrsGeocodeFeature[] };
-    const sugestoes = (data.features ?? [])
+    let mapeadas = result.features
       .map(mapOrsFeatureToSuggestion)
-      .filter((s): s is NonNullable<typeof s> => Boolean(s))
-      .filter((s) => !isAutocomplete || termosConferem(q, `${s.titulo} ${s.nome} ${s.contexto}`));
+      .filter((s): s is NonNullable<typeof s> => Boolean(s));
+    let sugestoes = isAutocomplete ? filtrarSugestoesRelevantes(q, mapeadas) : mapeadas;
+
+    // Fallback: Pelias /autocomplete falha quando o número da porta não está indexado;
+    // /search encontra a rua correspondente com coordenadas reais.
+    if (isAutocomplete && sugestoes.length === 0) {
+      const searchResult = await fetchPelias('search');
+      if (searchResult.ok) {
+        mapeadas = searchResult.features
+          .map(mapOrsFeatureToSuggestion)
+          .filter((s): s is NonNullable<typeof s> => Boolean(s));
+        sugestoes = filtrarSugestoesRelevantes(q, mapeadas);
+      }
+    }
 
     return res.status(200).json({ sugestoes });
   } catch {

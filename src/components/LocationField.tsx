@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { GlassInput } from '@/components/liquid-glass/glass-input';
-import { termosConferem } from '@/lib/searchTerms';
+import { filtrarSugestoesRelevantes, termosConferem } from '@/lib/searchTerms';
 import type { SugestaoLugar } from '@/types';
 
 type SugestaoLista = Omit<SugestaoLugar, 'coordenadas'> & {
@@ -112,9 +112,7 @@ export function LocationField({
         }
         const dados = (await resp.json()) as { sugestoes?: SugestaoLista[] };
         if (!userTypedRef.current || texto !== query.trim()) return;
-        const lista = (dados.sugestoes ?? []).filter((s) =>
-          termosConferem(texto, `${s.titulo} ${s.nome} ${s.contexto}`),
-        );
+        const lista = filtrarSugestoesRelevantes(texto, dados.sugestoes ?? []);
         setSugestoes(lista);
         setIndiceAtivo(lista.length > 0 ? 0 : -1);
         setAberta(true);
