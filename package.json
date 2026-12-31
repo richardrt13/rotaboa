@@ -20,7 +20,7 @@
     "@ui-sdk/react": "^0.1.0-beta.13",
     "clsx": "^2.1.1",
     "lucide-react": "^0.458.0",
-    "mapbox-gl": "^3.1.0",
+    "maplibre-gl": "^6.23.1",
     "opening_hours": "^3.17.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
@@ -33,7 +33,6 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
     "@tanstack/router-cli": "^1.16.0",
-    "@types/mapbox-gl": "^3.1.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^4.2.1",

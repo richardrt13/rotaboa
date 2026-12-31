@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+test('uses MapLibre GL with OpenFreeMap attribution and no active Mapbox API calls', () => {
+  const mapCanvas = readFileSync('src/components/MapCanvas.tsx', 'utf8');
+  const main = readFileSync('src/main.tsx', 'utf8');
+  const routeApi = readFileSync('api/route.ts', 'utf8');
+  const matrixApi = readFileSync('api/matrix.ts', 'utf8');
+  const placesApi = readFileSync('api/places.ts', 'utf8');
+  const geocodeApi = readFileSync('api/geocode.ts', 'utf8');
+  const store = readFileSync('src/state/routeStore.ts', 'utf8');
+
+  assert.match(mapCanvas, /from 'maplibre-gl'/);
+  assert.match(mapCanvas, /tiles\.openfreemap\.org\/styles\//);
+  assert.match(mapCanvas, /OpenFreeMap/);
+  assert.match(mapCanvas, /OpenStreetMap contributors/);
+  assert.match(main, /maplibre-gl\/dist\/maplibre-gl\.css/);
+
+  for (const [name, content] of [
+    ['MapCanvas.tsx', mapCanvas],
+    ['api/route.ts', routeApi],
+    ['api/matrix.ts', matrixApi],
+    ['api/places.ts', placesApi],
+    ['api/geocode.ts', geocodeApi],
+    ['routeStore.ts', store],
+  ]) {
+    assert.doesNotMatch(content, /api\.mapbox\.com|mapbox-gl|mapbox:\/\//, `${name} still references Mapbox`);
+  }
+});

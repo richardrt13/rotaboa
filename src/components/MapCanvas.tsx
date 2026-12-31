@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef } from 'react';
-import mapboxgl from 'mapbox-gl';
+import * as maplibregl from 'maplibre-gl';
 import { MicroSlatsOverlay } from '@/components/MicroSlatsOverlay';
 import { useRouteStore } from '@/state/routeStore';
 import type { Coordenadas, TrechoRota } from '@/types';
 
-mapboxgl.accessToken = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN ?? '';
+const DEFAULT_MAP_STYLE =
+  import.meta.env.VITE_MAP_STYLE_URL || 'https://tiles.openfreemap.org/styles/positron';
+const MAP_ATTRIBUTION =
+  '© <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> ' +
+  '© <a href="https://www.openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> ' +
+  'Dados © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>';
 
 const SOURCE_EXPLORACAO = 'rb-exploracao';
 const LAYER_EXPLORACAO = 'rb-exploracao-layer';
@@ -33,7 +38,7 @@ function escapeHtml(raw: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function ensureArrowIcon(map: mapboxgl.Map) {
+function ensureArrowIcon(map: maplibregl.Map) {
   if (map.hasImage(ARROW_IMAGE_ID)) return;
   const size = 24;
   const canvas = document.createElement('canvas');
@@ -67,7 +72,7 @@ function ensureArrowIcon(map: mapboxgl.Map) {
   map.addImage(ARROW_IMAGE_ID, imgData, { pixelRatio: 2 });
 }
 
-function ensureLayers(map: mapboxgl.Map) {
+function ensureLayers(map: maplibregl.Map) {
   ensureArrowIcon(map);
 
   if (!map.getSource(SOURCE_EXPLORACAO)) {
@@ -210,11 +215,11 @@ function toneForLeg(idx: number, totalMain: number): string {
 
 export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<mapboxgl.Map | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
   const mapLoadedRef = useRef(false);
-  const originMarkerRef = useRef<mapboxgl.Marker | null>(null);
-  const poiMarkersRef = useRef<mapboxgl.Marker[]>([]);
-  const stopMarkersRef = useRef<Map<string, { marker: mapboxgl.Marker; el: HTMLDivElement }>>(new Map());
+  const originMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const poiMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const stopMarkersRef = useRef<Map<string, { marker: maplibregl.Marker; el: HTMLDivElement }>>(new Map());
   const rafRef = useRef<number | null>(null);
 
   const cidade = useRouteStore((s) => s.cidade);
@@ -254,16 +259,19 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
         ? [initialState.cidade.lng, initialState.cidade.lat]
         : [-46.6333, -23.5505];
 
-    const map = new mapboxgl.Map({
+    const map = new maplibregl.Map({
       container: containerRef.current,
-      style: 'mapbox://styles/mapbox/light-v11',
+      style: DEFAULT_MAP_STYLE,
       center: initialCenter,
       zoom: initialState.origem ? 13.5 : initialState.cidade ? 12.2 : 11.5,
-      attributionControl: true,
-      preserveDrawingBuffer: true,
+      attributionControl: {
+        compact: true,
+        customAttribution: MAP_ATTRIBUTION,
+      },
+      canvasContextAttributes: { preserveDrawingBuffer: true },
     });
 
-    map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), 'bottom-right');
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
 
     map.on('load', () => {
       mapLoadedRef.current = true;
@@ -313,12 +321,12 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
 
     const el = document.createElement('div');
     el.className = 'rb-marker-origin';
-    const popup = new mapboxgl.Popup({ offset: 16 }).setHTML(
+    const popup = new maplibregl.Popup({ offset: 16 }).setHTML(
       `<div style="font-size:12px;font-weight:500;color:#18181b">Ponto de partida</div>` +
         `<div style="font-size:11px;color:#52525b;margin-top:2px">${escapeHtml(origem.nome)}</div>`,
     );
 
-    originMarkerRef.current = new mapboxgl.Marker({ element: el })
+    originMarkerRef.current = new maplibregl.Marker({ element: el })
       .setLngLat([origem.lng, origem.lat])
       .setPopup(popup)
       .addTo(map);
@@ -354,11 +362,11 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
         if (selectedIds.has(poi.id)) return;
         const el = document.createElement('div');
         el.className = 'rb-marker-poi';
-        const popup = new mapboxgl.Popup({ offset: 12 }).setHTML(
+        const popup = new maplibregl.Popup({ offset: 12 }).setHTML(
           `<div style="font-size:12px;font-weight:500;color:#18181b">${escapeHtml(poi.nome)}</div>` +
             `<div style="font-size:11px;color:#52525b;margin-top:2px">${escapeHtml(poi.categoria)}</div>`,
         );
-        const marker = new mapboxgl.Marker({ element: el })
+        const marker = new maplibregl.Marker({ element: el })
           .setLngLat([poi.lng, poi.lat])
           .setPopup(popup)
           .addTo(map);
@@ -376,7 +384,7 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
           setParadaFocadaId(parada.poiId);
         });
 
-        const popup = new mapboxgl.Popup({ offset: 18 }).setHTML(
+        const popup = new maplibregl.Popup({ offset: 18 }).setHTML(
           `<div style="font-size:12px;font-weight:500;color:#18181b">${parada.ordem}. ${escapeHtml(parada.nome)}</div>` +
             `<div style="font-size:11px;color:#52525b;margin-top:2px">${escapeHtml(parada.isHiddenGem ? 'Joia escondida' : parada.papel || parada.categoria)}</div>` +
             `<div style="font-size:11px;color:#27272a;margin-top:4px">${parada.chegadaFormatada} até ${parada.saidaFormatada} (${parada.tempoVisitaMin} min)</div>` +
@@ -385,7 +393,7 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
               : ''),
         );
 
-        const marker = new mapboxgl.Marker({ element: el })
+        const marker = new maplibregl.Marker({ element: el })
           .setLngLat([parada.lng, parada.lat])
           .setPopup(popup)
           .addTo(map);
@@ -393,7 +401,7 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
         stopMarkersRef.current.set(parada.poiId, { marker, el });
       });
 
-      const bounds = new mapboxgl.LngLatBounds();
+      const bounds = new maplibregl.LngLatBounds();
       if (origem) bounds.extend([origem.lng, origem.lat]);
       resultadoAlgoritmo.paradasComHorario.forEach((p) => bounds.extend([p.lng, p.lat]));
       if (resultadoAlgoritmo.rotaViaria) {
@@ -411,14 +419,14 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
 
   // Helper que desenha a rota final em trechos claros, com setas e destaque do trecho focado
   const renderFinalRoute = useCallback(
-    (map: mapboxgl.Map, focusedId: string | null) => {
+    (map: maplibregl.Map, focusedId: string | null) => {
       if (!resultadoAlgoritmo) return;
       ensureLayers(map);
 
-      const mainSrc = map.getSource(SOURCE_ROTA_MAIN) as mapboxgl.GeoJSONSource | undefined;
-      const returnSrc = map.getSource(SOURCE_ROTA_RETURN) as mapboxgl.GeoJSONSource | undefined;
-      const expSrc = map.getSource(SOURCE_EXPLORACAO) as mapboxgl.GeoJSONSource | undefined;
-      const selSrc = map.getSource(SOURCE_SELECIONADAS) as mapboxgl.GeoJSONSource | undefined;
+      const mainSrc = map.getSource(SOURCE_ROTA_MAIN) as maplibregl.GeoJSONSource | undefined;
+      const returnSrc = map.getSource(SOURCE_ROTA_RETURN) as maplibregl.GeoJSONSource | undefined;
+      const expSrc = map.getSource(SOURCE_EXPLORACAO) as maplibregl.GeoJSONSource | undefined;
+      const selSrc = map.getSource(SOURCE_SELECIONADAS) as maplibregl.GeoJSONSource | undefined;
 
       expSrc?.setData(emptyLines());
       selSrc?.setData(emptyLines());
@@ -500,7 +508,7 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const bounds = new mapboxgl.LngLatBounds();
+    const bounds = new maplibregl.LngLatBounds();
     if (origem) bounds.extend([origem.lng, origem.lat]);
     pois.forEach((p) => bounds.extend([p.lng, p.lat]));
     if (!bounds.isEmpty()) {
@@ -543,7 +551,7 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
         return;
       }
       ensureLayers(map);
-      const src = map.getSource(SOURCE_EXPLORACAO) as mapboxgl.GeoJSONSource | undefined;
+      const src = map.getSource(SOURCE_EXPLORACAO) as maplibregl.GeoJSONSource | undefined;
       if (src) {
         const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
         const windowSize = 5;
@@ -569,7 +577,7 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
 
     return () => {
       if (thinkingRaf !== null) cancelAnimationFrame(thinkingRaf);
-      const src = map.getSource(SOURCE_EXPLORACAO) as mapboxgl.GeoJSONSource | undefined;
+      const src = map.getSource(SOURCE_EXPLORACAO) as maplibregl.GeoJSONSource | undefined;
       src?.setData(emptyLines());
     };
   }, [algoritmoStatus, pois, origem, mapPadding]);
@@ -581,7 +589,7 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
     if (resultadoAlgoritmo || algoritmoStatus === 'curando_ia') return;
 
     [SOURCE_EXPLORACAO, SOURCE_SELECIONADAS, SOURCE_ROTA_MAIN, SOURCE_ROTA_RETURN].forEach((id) => {
-      const src = map.getSource(id) as mapboxgl.GeoJSONSource | undefined;
+      const src = map.getSource(id) as maplibregl.GeoJSONSource | undefined;
       src?.setData(emptyLines());
     });
   }, [resultadoAlgoritmo, algoritmoStatus]);
@@ -606,10 +614,10 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
 
       if (faseAnimacao !== 'executando') return;
 
-      const expSrc = map.getSource(SOURCE_EXPLORACAO) as mapboxgl.GeoJSONSource | undefined;
-      const selSrc = map.getSource(SOURCE_SELECIONADAS) as mapboxgl.GeoJSONSource | undefined;
-      const mainSrc = map.getSource(SOURCE_ROTA_MAIN) as mapboxgl.GeoJSONSource | undefined;
-      const returnSrc = map.getSource(SOURCE_ROTA_RETURN) as mapboxgl.GeoJSONSource | undefined;
+      const expSrc = map.getSource(SOURCE_EXPLORACAO) as maplibregl.GeoJSONSource | undefined;
+      const selSrc = map.getSource(SOURCE_SELECIONADAS) as maplibregl.GeoJSONSource | undefined;
+      const mainSrc = map.getSource(SOURCE_ROTA_MAIN) as maplibregl.GeoJSONSource | undefined;
+      const returnSrc = map.getSource(SOURCE_ROTA_RETURN) as maplibregl.GeoJSONSource | undefined;
 
       const coordMap = new Map<string, Coordenadas>();
       if (origem) coordMap.set('origem', { lat: origem.lat, lng: origem.lng });

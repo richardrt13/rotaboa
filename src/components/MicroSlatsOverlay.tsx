@@ -65,7 +65,7 @@ export function MicroSlatsOverlay({ active }: MicroSlatsOverlayProps) {
     const isOverUi = (x: number, y: number) => {
       const el = document.elementFromPoint(x, y);
       return Boolean(
-        el?.closest('[data-rb-ui="true"], .mapboxgl-ctrl-group, .mapboxgl-popup'),
+        el?.closest('[data-rb-ui="true"], .maplibregl-ctrl-group, .maplibregl-popup'),
       );
     };
 
