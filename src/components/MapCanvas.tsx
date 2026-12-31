@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import * as maplibregl from 'maplibre-gl';
-import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { MicroSlatsOverlay } from '@/components/MicroSlatsOverlay';
 import { useRouteStore } from '@/state/routeStore';
 import type { Coordenadas, TrechoRota } from '@/types';
@@ -9,10 +9,6 @@ maplibregl.setWorkerUrl(workerUrl);
 
 const DEFAULT_MAP_STYLE =
   import.meta.env.VITE_MAP_STYLE_URL || 'https://tiles.openfreemap.org/styles/positron';
-const MAP_ATTRIBUTION =
-  '© <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> ' +
-  '© <a href="https://www.openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> ' +
-  'Dados © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>';
 
 const SOURCE_EXPLORACAO = 'rb-exploracao';
 const LAYER_EXPLORACAO = 'rb-exploracao-layer';
@@ -269,7 +265,6 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
       zoom: initialState.origem ? 13.5 : initialState.cidade ? 12.2 : 11.5,
       attributionControl: {
         compact: true,
-        customAttribution: MAP_ATTRIBUTION,
       },
       canvasContextAttributes: { preserveDrawingBuffer: true },
     });
