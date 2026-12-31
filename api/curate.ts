@@ -15,6 +15,7 @@ import { evalOpeningHoursForDay } from '../src/lib/openingHours.js';
 import { buildGeminiHeliumRequest } from '../src/lib/geminiHeliumRequest.js';
 import { buildCompactPoisForCurate } from '../src/lib/curateHours.js';
 import { CURATE_MODEL_CHAIN, computeModelTimeoutMs } from '../src/lib/curateBudget.js';
+import { agruparPoisPorRegiao } from '../src/lib/routeClustering.js';
 
 interface CandidatePOI {
   id: string;
@@ -150,13 +151,27 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const totalDias = body.totalDiasViagem ?? body.dias.length;
   const evitarSet = new Set(body.idsEvitar ?? []);
 
+  // Agrupa geograficamente os candidatos antes da curadoria para evitar zigue-zague entre regiões.
+  const { regiaoPorPoiId, regioes } = agruparPoisPorRegiao(
+    body.pois.slice(0, 80).map((p) => ({
+      id: p.id,
+      lat: p.lat,
+      lng: p.lng,
+      endereco: (p as CandidatePOI & { endereco?: string }).endereco,
+      iconePrincipal: p.iconePrincipal,
+    })),
+  );
+
   // Avalia abertura/fechamento de CADA dia do roteiro usando opening_hours do OSM.
   const compactPois = buildCompactPoisForCurate(
     body.pois,
     body.dias,
     evitarSet,
     evalOpeningHoursForDay,
-  );
+  ).map((item) => {
+    const reg = regiaoPorPoiId.get(item.id);
+    return reg ? { ...item, regiao: reg.id, bairroRegiao: reg.nome } : item;
+  });
 
   const sistema = `
 Você é um curador local sênior do RotaBoa criando roteiros DIA A DIA coerentes, memoráveis e humanos.
@@ -180,7 +195,7 @@ Regras obrigatórias:
    - Em cada parada, informe "refeicao" como "almoco", "jantar", "cafe" ou "nenhuma". Use "nenhuma" para atrações; marque restaurantes, cafés, bares, padarias e sorveterias conforme o papel de refeição, inclusive bares.
    - O código calcula horário e rótulo final da refeição; não determine isso pelo campo "papel".
    - Se a data em "horariosPorDia" contiver "(feriado?)" ou "conferirHorarioFeriado" for true, inclua "confira o horário no feriado" no motivo.
-4. Agrupe geograficamente as paradas de cada dia (um bairro/eixo por dia ou bloco) para evitar zigue-zague.
+4. Cada candidato traz "regiao" (ex.: R1, R2) e "bairroRegiao"; use "regioesSugeridas" para manter CADA dia concentrado em 1 região principal (ou no máximo 2 vizinhas), evitando zigue-zague entre extremos da cidade. Equilibre relevância ("iconePrincipal" e "relevancia") e deslocamento — nunca preencha o dia com paradas fracas próximas deixando grandes ícones de fora.
 5. Descarte qualquer local administrativo, comercial sem graça ou rede genérica.
 6. Use EXCLUSIVAMENTE poiIds da lista fornecida. Retorne TODOS os dias solicitados com o mesmo "numero".
 7. Idioma: português do Brasil, tom natural e direto. Nunca use as palavras "quiet", "real", "truly", "genuinely", "seamless". Não use "·".
@@ -205,6 +220,7 @@ Regras obrigatórias:
     preferenciasDoUsuario:
       body.preferencia?.trim() || 'Atrações icônicas da cidade mescladas com gastronomia local e ritmo equilibrado',
     diasDaViagem: body.dias,
+    regioesSugeridas: regioes,
     candidatosReais: compactPois,
   });
 

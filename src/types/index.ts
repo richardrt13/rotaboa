@@ -61,6 +61,9 @@ export interface POI {
   fonte?: 'osm' | 'mapbox';
   destaque?: number;
   potencialJoia?: boolean;
+  iconePrincipal?: boolean;
+  regiaoId?: string;
+  regiaoNome?: string;
   papel?: string;
   motivo?: string;
   isHiddenGem?: boolean;

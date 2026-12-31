@@ -1,5 +1,11 @@
 export type OrsProfile = 'driving-car' | 'foot-walking' | 'cycling-regular';
 
+/**
+ * OpenRouteService Matrix v2 permite até 3.500 elementos por requisição (50x50 = 2.500).
+ * Fonte: https://giscience.github.io/openrouteservice/api-reference/endpoints/matrix/
+ */
+export const ORS_MATRIX_MAX_POINTS = 50;
+
 export interface OrsGeocodeFeature {
   geometry?: { coordinates?: [number, number] };
   properties?: {
