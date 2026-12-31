@@ -667,7 +667,14 @@ export const useRouteStore = create<RouteState>()(
           if (cidade?.estado) poiParams.set('estado', cidade.estado);
           const poiRes = await fetch(`/api/pois?${poiParams.toString()}`);
           if (!poiRes.ok) {
-            throw new Error('Não foi possível consultar os lugares desta região.');
+            let errMsg = 'Não foi possível consultar os lugares desta região.';
+            try {
+              const errBody = (await poiRes.json()) as { error?: string };
+              if (errBody?.error) errMsg = errBody.error;
+            } catch {
+              // mantem mensagem padrao
+            }
+            throw new Error(errMsg);
           }
           const poiData = (await poiRes.json()) as { pois?: POI[]; fonte?: 'osm' | 'mapbox' };
           const pois = poiData.pois ?? [];

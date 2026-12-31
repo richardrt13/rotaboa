@@ -579,7 +579,7 @@ function scorePoi(p: PoiResult, originLat: number, originLng: number): number {
 
 export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const ip = clientIp(req);
-  const limit = ipRateLimit(ip);
+  const limit = ipRateLimit(ip, { scope: 'pois', maxRequests: 30 });
   if (!limit.allowed) {
     return res.status(429).json({
       error: 'Muitas requisições. Tente novamente mais tarde.',

@@ -50,25 +50,33 @@ export interface RateLimitResult {
   limited?: boolean;
 }
 
-export function ipRateLimit(ip: string): RateLimitResult {
+export interface RateLimitOptions {
+  scope?: string;
+  maxRequests?: number;
+}
+
+export function ipRateLimit(ip: string, options: RateLimitOptions = {}): RateLimitResult {
+  const scope = options.scope?.trim() || 'global';
+  const maxRequests = options.maxRequests ?? MAX_REQUESTS;
+  const bucketKey = `${scope}|${ip}`;
   const map = loadIpMap();
   const now = Date.now();
-  const record = map.get(ip);
+  const record = map.get(bucketKey);
 
   if (!record || now - record.windowStart >= WINDOW_MS) {
-    map.set(ip, { count: 1, windowStart: now });
+    map.set(bucketKey, { count: 1, windowStart: now });
     saveIpMap(map);
-    return { allowed: true, remaining: MAX_REQUESTS - 1, resetInSec: Math.round(WINDOW_MS / 1000) };
+    return { allowed: true, remaining: maxRequests - 1, resetInSec: Math.round(WINDOW_MS / 1000) };
   }
 
-  if (record.count >= MAX_REQUESTS) {
+  if (record.count >= maxRequests) {
     const resetInSec = Math.max(0, Math.round((record.windowStart + WINDOW_MS - now) / 1000));
     return { allowed: false, remaining: 0, resetInSec, limited: true };
   }
 
   record.count += 1;
   saveIpMap(map);
-  return { allowed: true, remaining: MAX_REQUESTS - record.count, resetInSec: Math.round(WINDOW_MS / 1000) };
+  return { allowed: true, remaining: maxRequests - record.count, resetInSec: Math.round(WINDOW_MS / 1000) };
 }
 
 export function clientIp(req: { headers?: Record<string, string | string[] | undefined> }): string {

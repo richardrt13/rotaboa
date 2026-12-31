@@ -47,7 +47,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   const ip = clientIp(req);
-  const limit = ipRateLimit(ip);
+  const limit = ipRateLimit(ip, { scope: 'curiosities', maxRequests: 30 });
   if (!limit.allowed) {
     return res.status(429).json({
       error: 'Muitas requisições. Tente novamente mais tarde.',

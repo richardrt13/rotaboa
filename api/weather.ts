@@ -23,7 +23,7 @@ const weatherCache = new Map<string, { ts: number; payload: unknown }>();
 
 export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const ip = clientIp(req);
-  const limit = ipRateLimit(ip);
+  const limit = ipRateLimit(ip, { scope: 'weather', maxRequests: 60 });
   if (!limit.allowed) {
     return res.status(429).json({
       error: 'Muitas requisições. Tente novamente mais tarde.',
