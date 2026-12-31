@@ -69,6 +69,10 @@ import {
   ICON_MAX_DISTANCE_M,
   shouldRecenterOverpass,
 } from '../src/lib/poiCentroid.js';
+import {
+  pickBestNominatimIconCandidate,
+  type NominatimCandidate,
+} from '../src/lib/nominatimIconMatch.js';
 
 const ICONIC_SCHEMA = {
   type: 'OBJECT',
@@ -377,7 +381,7 @@ async function geocodeNominatim(
   destinoPais?: string,
   destinoEstado?: string,
 ): Promise<PoiResult | null> {
-  const cacheKey = `v3|${normalizeName(seed.nome)}|${normalizeName(cidade)}`;
+  const cacheKey = `v4|${normalizeName(seed.nome)}|${normalizeName(cidade)}`;
   const cached = nominatimCacheGet(cacheKey);
   if (cached) {
     const lat = cached.lat;
@@ -423,7 +427,7 @@ async function geocodeNominatim(
   const params = new URLSearchParams({
     q: `${seed.nome}, ${cidade}`,
     format: 'jsonv2',
-    limit: '1',
+    limit: '5',
     viewbox,
     bounded: '1',
     addressdetails: '1',
@@ -444,16 +448,12 @@ async function geocodeNominatim(
     });
     clearTimeout(timer);
     if (!resp.ok) return null;
-    const arr = (await resp.json()) as Array<{
-      place_id: number;
-      lat: string;
-      lon: string;
-      display_name?: string;
-      type?: string;
-      address?: { country_code?: string; state?: string; region?: string };
-      extratags?: { opening_hours?: string };
-    }>;
-    const item = arr?.[0];
+    const arr = (await resp.json()) as NominatimCandidate[];
+    const item = pickBestNominatimIconCandidate(
+      Array.isArray(arr) ? arr : [],
+      seed,
+      cidade,
+    );
     if (!item) return null;
     const lat = Number(item.lat);
     const lng = Number(item.lon);
