@@ -23,6 +23,7 @@ interface POI {
   refeicao?: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
   conferirHorarioFeriado?: boolean;
   inicioSugeridoMin?: number;
+  obrigatoria?: boolean;
   fonte?: 'osm' | 'mapbox';
   destaque?: number;
   papel?: string;
@@ -81,6 +82,7 @@ interface ParadaComHorario {
   pais?: string;
   estado?: string;
   horarioDesconhecido?: boolean;
+  obrigatoria?: boolean;
 }
 
 function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -397,6 +399,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
       pais: poi.pais,
       estado: poi.estado,
       horarioDesconhecido: isHorarioDesconhecido(poi.openingHoursRaw, avaliado?.estado, poi.abre, poi.fecha),
+      obrigatoria: Boolean(poi.obrigatoria),
     });
 
     cursorMin = saida;

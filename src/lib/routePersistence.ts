@@ -30,6 +30,7 @@ function validDay(value: unknown): value is ResultadoRota {
 
 export interface RestoredRouteSnapshot {
   pois: POI[];
+  lugaresObrigatorios: POI[];
   resultadoViagem: ResultadoViagem | null;
   diaAtivoIdx: number;
   resultadoAlgoritmo: ResultadoRota | null;
@@ -38,6 +39,9 @@ export interface RestoredRouteSnapshot {
 export function restoreRouteSnapshot(value: unknown): RestoredRouteSnapshot {
   const snapshot = isRecord(value) ? value : {};
   const pois = Array.isArray(snapshot.pois) ? snapshot.pois.filter(validPoi) : [];
+  const lugaresObrigatorios = Array.isArray(snapshot.lugaresObrigatorios)
+    ? snapshot.lugaresObrigatorios.filter(validPoi).map((poi) => ({ ...poi, obrigatoria: true }))
+    : [];
   const rawTrip = snapshot.resultadoViagem;
   const tripValid = isRecord(rawTrip) && typeof rawTrip.id === 'string' &&
     typeof rawTrip.tituloViagem === 'string' && Array.isArray(rawTrip.dias) &&
@@ -48,6 +52,7 @@ export function restoreRouteSnapshot(value: unknown): RestoredRouteSnapshot {
   const diaAtivoIdx = resultadoViagem ? Math.min(maxIdx, Math.max(0, requestedIdx)) : 0;
   return {
     pois,
+    lugaresObrigatorios,
     resultadoViagem,
     diaAtivoIdx,
     resultadoAlgoritmo: resultadoViagem?.dias[diaAtivoIdx] ?? null,

@@ -1,7 +1,9 @@
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Bike,
+  CalendarPlus,
   Car,
+  Check,
   Clock,
   CloudRain,
   Footprints,
@@ -9,11 +11,14 @@ import {
   MapPin,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   RefreshCw,
   Repeat2,
   RotateCcw,
+  Share2,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
 import { GlassSurfaceProvider } from '@/components/liquid-glass/glass-surface';
 import { GlassCard } from '@/components/liquid-glass/glass-card';
@@ -24,7 +29,22 @@ import { GlassActionButton } from '@/components/liquid-glass/glass-action-button
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { LocationField } from '@/components/LocationField';
 import { buildTripDays } from '@/lib/tripDays';
-import { alternativasProximas } from '@/lib/routeEditing';
+import {
+  MAX_PARADAS_DIA,
+  alternativasProximas,
+  criarPoiObrigatorio,
+  sugestoesParaAdicionar,
+} from '@/lib/routeEditing';
+import {
+  buildShareUrl,
+  buildShortShareUrl,
+  decodeShareToken,
+  extractShareCodeFromSearch,
+  extractShareTokenFromHash,
+  type DecodedShareState,
+  type ShareableRouteState,
+} from '@/lib/routeShare';
+import { buildTripIcs, downloadIcsFile } from '@/lib/icsExport';
 import { horaTerminoRota } from '@/lib/routeSummary';
 import { OPEN_METEO_ATTRIBUTION_TEXT, OPEN_METEO_ATTRIBUTION_URL } from '@/lib/weatherConfig';
 import {
@@ -75,7 +95,9 @@ export default function App() {
     diaAtivoIdx,
     resultadoAlgoritmo,
     pois,
+    lugaresObrigatorios,
     faseAnimacao,
+    rotaCompartilhadaAtiva,
     setCidade,
     setOrigem,
     setDataChegada,
@@ -85,9 +107,13 @@ export default function App() {
     setRetornaOrigem,
     setPreferencia,
     setParadaFocadaId,
+    adicionarLugarObrigatorio,
+    removerLugarObrigatorio,
     selecionarDia,
+    adicionarParada,
     removerParada,
     trocarParada,
+    aplicarRoteiroCompartilhado,
     atualizarClima,
     aceitarSugestaoClima,
     descartarSugestaoClima,
@@ -104,8 +130,57 @@ export default function App() {
   const [segundosPensando, setSegundosPensando] = useState(0);
   const [trocaAbertaId, setTrocaAbertaId] = useState<string | null>(null);
   const [paradaEditandoId, setParadaEditandoId] = useState<string | null>(null);
+  const [adicionandoAberto, setAdicionandoAberto] = useState(false);
+  const [adicionandoCarregando, setAdicionandoCarregando] = useState(false);
+  const [adicionandoErro, setAdicionandoErro] = useState<string | null>(null);
+  const [novoLugarRefeicao, setNovoLugarRefeicao] = useState<'nenhuma' | 'almoco' | 'cafe' | 'jantar'>('nenhuma');
+  const [novoLugarDuracao, setNovoLugarDuracao] = useState<number>(60);
+  const [statusCompartilhar, setStatusCompartilhar] = useState<string | null>(null);
+  const [statusCalendario, setStatusCalendario] = useState<string | null>(null);
   const [atualizandoClima, setAtualizandoClima] = useState(false);
   const conteudoPainelRef = useRef<HTMLDivElement>(null);
+  const shareLoadedRef = useRef(false);
+
+  // Restaura roteiro quando a página é aberta via link curto (?s=...) ou hash (#r=...)
+  useEffect(() => {
+    if (shareLoadedRef.current || typeof window === 'undefined') return;
+    const shortCode = extractShareCodeFromSearch(window.location.search);
+    if (shortCode) {
+      shareLoadedRef.current = true;
+      void (async () => {
+        try {
+          const resp = await fetch(`/api/trips?code=${encodeURIComponent(shortCode)}`);
+          if (!resp.ok) {
+            setStatusCompartilhar('Não foi possível abrir o roteiro compartilhado.');
+            return;
+          }
+          const data = (await resp.json()) as { state?: DecodedShareState };
+          if (!data.state) {
+            setStatusCompartilhar('Roteiro compartilhado inválido.');
+            return;
+          }
+          aplicarRoteiroCompartilhado(data.state);
+          setAbaPainel('itinerario');
+        } catch {
+          setStatusCompartilhar('Falha ao carregar o roteiro compartilhado.');
+        }
+      })();
+      return;
+    }
+
+    const token = extractShareTokenFromHash(window.location.hash);
+    if (!token) return;
+    shareLoadedRef.current = true;
+    void (async () => {
+      const decoded = await decodeShareToken(token);
+      if (!decoded) {
+        setStatusCompartilhar('Link compartilhado inválido ou corrompido.');
+        return;
+      }
+      aplicarRoteiroCompartilhado(decoded);
+      setAbaPainel('itinerario');
+    })();
+  }, [aplicarRoteiroCompartilhado]);
 
   const processando =
     algoritmoStatus === 'buscando_pois' ||
@@ -230,10 +305,106 @@ export default function App() {
     reiniciar();
     setActionResetKey((k) => k + 1);
     setAbaPainel('planejar');
+    setAdicionandoAberto(false);
+    setAdicionandoErro(null);
+    setStatusCompartilhar(null);
+    setStatusCalendario(null);
+  };
+
+  const onCompartilhar = async () => {
+    if (!resultadoViagem) return;
+    const payload: ShareableRouteState = {
+      cidade,
+      origem,
+      dataChegada,
+      horaChegada,
+      dataPartida,
+      horaPartida,
+      retornaOrigem,
+      preferencia,
+      resultadoViagem,
+      diaAtivoIdx,
+      lugaresObrigatorios,
+    };
+    setStatusCompartilhar('Gerando link…');
+    try {
+      let shareUrl: string | null = null;
+      let label = 'Link copiado!';
+      try {
+        const resp = await fetch('/api/trips', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: payload }),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { shortCode?: string };
+          if (data.shortCode) {
+            shareUrl = buildShortShareUrl(data.shortCode);
+            label = 'Link curto copiado!';
+          }
+        }
+      } catch {
+        // Fallback automático para link comprimido em hash (#r=...)
+      }
+
+      if (!shareUrl) {
+        shareUrl = await buildShareUrl(payload);
+      }
+
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        setStatusCompartilhar(label);
+      } else {
+        window.history.replaceState(null, '', shareUrl);
+        setStatusCompartilhar('Link atualizado na barra de endereço.');
+      }
+      window.setTimeout(() => setStatusCompartilhar(null), 3500);
+    } catch {
+      setStatusCompartilhar('Não foi possível gerar o link.');
+      window.setTimeout(() => setStatusCompartilhar(null), 3500);
+    }
+  };
+
+  const onExportarCalendario = () => {
+    if (!resultadoViagem) return;
+    try {
+      const result = buildTripIcs({
+        viagem: resultadoViagem,
+        cidade,
+        origem,
+      });
+      downloadIcsFile(result);
+      setStatusCalendario(`Exportado (${result.timeZone})`);
+      window.setTimeout(() => setStatusCalendario(null), 4000);
+    } catch {
+      setStatusCalendario('Não foi possível exportar o arquivo .ics.');
+      window.setTimeout(() => setStatusCalendario(null), 4000);
+    }
+  };
+
+  const onAdicionarObrigatorioPlanejar = (s: SugestaoLugar) => {
+    const novoPoi = criarPoiObrigatorio(s);
+    adicionarLugarObrigatorio(novoPoi);
+  };
+
+  const onAdicionarParadaNoDia = async (poi: ReturnType<typeof criarPoiObrigatorio>) => {
+    setAdicionandoCarregando(true);
+    setAdicionandoErro(null);
+    const res = await adicionarParada(poi);
+    setAdicionandoCarregando(false);
+    if (!res.ok) {
+      setAdicionandoErro(res.erro || 'Não foi possível adicionar este lugar.');
+      return;
+    }
+    setAdicionandoAberto(false);
+    setAdicionandoErro(null);
   };
 
   const onSelecionarDia = (valor: string) => {
     selecionarDia(Number(valor));
+    setAdicionandoAberto(false);
+    setAdicionandoErro(null);
+    setTrocaAbertaId(null);
     conteudoPainelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -261,6 +432,21 @@ export default function App() {
     [resultadoViagem],
   );
   const terminoRota = resultadoAlgoritmo ? horaTerminoRota(resultadoAlgoritmo) : null;
+  const idsNoDiaAtivo = useMemo(
+    () => new Set((resultadoAlgoritmo?.paradasComHorario ?? []).map((p) => p.poiId)),
+    [resultadoAlgoritmo],
+  );
+  const opcoesAdicionar = useMemo(
+    () =>
+      sugestoesParaAdicionar(
+        pois,
+        idsNoDiaAtivo,
+        origem ?? (cidade ? { lat: cidade.lat, lng: cidade.lng } : null),
+        5,
+      ),
+    [pois, idsNoDiaAtivo, origem, cidade],
+  );
+  const diaCheio = (resultadoAlgoritmo?.paradasComHorario.length ?? 0) >= MAX_PARADAS_DIA;
 
   return (
     <GlassSurfaceProvider surface="hybrid">
@@ -535,6 +721,39 @@ export default function App() {
                     />
                   </div>
 
+                  <div className="space-y-1.5 min-w-0">
+                    <LocationField
+                      key={`obr-plan-${lugaresObrigatorios.length}`}
+                      label="Lugares obrigatórios (opcional)"
+                      value=""
+                      placeholder="Adicionar atração ou restaurante fixo"
+                      types="poi,address"
+                      fonte="searchbox"
+                      proximity={cidade ? { lat: cidade.lat, lng: cidade.lng } : null}
+                      onSelect={onAdicionarObrigatorioPlanejar}
+                    />
+                    {lugaresObrigatorios.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {lugaresObrigatorios.map((lugar) => (
+                          <span
+                            key={lugar.id}
+                            className="inline-flex items-center gap-1 rounded-full bg-white/75 px-2.5 py-1 text-[11px] font-medium text-zinc-800 ring-1 ring-zinc-900/10"
+                          >
+                            <span className="truncate max-w-[200px]">{lugar.nome}</span>
+                            <button
+                              type="button"
+                              onClick={() => removerLugarObrigatorio(lugar.id)}
+                              aria-label={`Remover ${lugar.nome}`}
+                              className="text-zinc-500 hover:text-zinc-900"
+                            >
+                              <X className="size-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="pt-0.5">
                     <Switch
                       theme="light"
@@ -579,13 +798,56 @@ export default function App() {
                 </div>
               ) : resultadoViagem && resultadoAlgoritmo ? (
                 <div className="space-y-3 min-w-0">
-                  <div className="pb-2 border-b border-zinc-900/10 space-y-0.5">
+                  <div className="pb-2 border-b border-zinc-900/10 space-y-1.5">
                     <h2 className="text-[15px] font-medium leading-snug text-zinc-900">
                       {resultadoViagem.tituloViagem}
                     </h2>
                     {resultadoViagem.resumoViagem && (
                       <p className="text-[11px] leading-relaxed text-zinc-600">
                         {resultadoViagem.resumoViagem}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onCompartilhar();
+                        }}
+                        aria-label="Copiar link compartilhável do roteiro"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-white/72 px-3 py-1 text-[11px] font-medium text-zinc-800 ring-1 ring-zinc-900/10 hover:bg-white/95 transition-colors"
+                      >
+                        {statusCompartilhar === 'Link copiado!' || statusCompartilhar === 'Link curto copiado!' ? (
+                          <Check className="size-3 text-emerald-700" />
+                        ) : (
+                          <Share2 className="size-3" />
+                        )}
+                        {statusCompartilhar === 'Link curto copiado!'
+                          ? 'Link curto copiado'
+                          : statusCompartilhar === 'Link copiado!'
+                            ? 'Link copiado'
+                            : 'Compartilhar'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onExportarCalendario}
+                        aria-label="Exportar roteiro para calendário (.ics)"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-white/72 px-3 py-1 text-[11px] font-medium text-zinc-800 ring-1 ring-zinc-900/10 hover:bg-white/95 transition-colors"
+                      >
+                        <CalendarPlus className="size-3" />
+                        Calendário (.ics)
+                      </button>
+                    </div>
+                    {statusCompartilhar &&
+                      statusCompartilhar !== 'Link copiado!' &&
+                      statusCompartilhar !== 'Link curto copiado!' && (
+                        <p className="text-[10px] text-zinc-700" role="status">{statusCompartilhar}</p>
+                      )}
+                    {statusCalendario && (
+                      <p className="text-[10px] text-zinc-700" role="status">{statusCalendario}</p>
+                    )}
+                    {rotaCompartilhadaAtiva && (
+                      <p className="text-[10px] text-zinc-600" role="status">
+                        Roteiro aberto por link compartilhado (salvo neste navegador ao editar).
                       </p>
                     )}
                     {resultadoViagem.aviso && (
@@ -762,6 +1024,11 @@ export default function App() {
                                   <span className="text-[13px] font-medium text-zinc-900 line-clamp-2">
                                     {parada.nome}
                                   </span>
+                                  {parada.obrigatoria && (
+                                    <span className="shrink-0 rounded-full bg-zinc-900/8 px-2 py-0.5 text-[9px] font-medium text-zinc-700 ring-1 ring-zinc-900/10">
+                                      Obrigatória
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-[11px] text-zinc-600 mt-0.5">
                                   {parada.isHiddenGem
@@ -838,6 +1105,142 @@ export default function App() {
                       );
                     })}
                   </ol>
+
+                  <div className="space-y-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={adicionandoCarregando}
+                      onClick={() => {
+                        setAdicionandoAberto((prev) => !prev);
+                        setAdicionandoErro(null);
+                      }}
+                      aria-label="Adicionar lugar obrigatório ao dia"
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-white/70 px-3 py-1.5 text-[11px] font-medium text-zinc-800 ring-1 ring-zinc-900/12 hover:bg-white/95 transition-colors disabled:opacity-50"
+                    >
+                      <Plus className="size-3.5" />
+                      {adicionandoAberto ? 'Fechar adição' : 'Adicionar lugar obrigatório'}
+                    </button>
+
+                    {adicionandoAberto && (
+                      <div className="rounded-2xl bg-white/70 p-3 ring-1 ring-black/8 space-y-2.5">
+                        {diaCheio ? (
+                          <p className="text-[11px] leading-snug text-zinc-700">
+                            Limite de {MAX_PARADAS_DIA} paradas neste dia. Remova ou troque uma parada antes de adicionar outra.
+                          </p>
+                        ) : (
+                          <>
+                            <LocationField
+                              key={`obr-day-${resultadoAlgoritmo.id}-${resultadoAlgoritmo.paradasComHorario.length}`}
+                              label="Buscar lugar obrigatório"
+                              value=""
+                              placeholder="Atração, museu, restaurante ou endereço"
+                              types="poi,address"
+                              fonte="searchbox"
+                              proximity={
+                                cidade
+                                  ? { lat: cidade.lat, lng: cidade.lng }
+                                  : origem
+                                    ? { lat: origem.lat, lng: origem.lng }
+                                    : null
+                              }
+                              onSelect={(sugestao) => {
+                                const novoPoi = criarPoiObrigatorio(sugestao, {
+                                  tempoVisitaMin: novoLugarDuracao,
+                                  refeicao: novoLugarRefeicao,
+                                });
+                                void onAdicionarParadaNoDia(novoPoi);
+                              }}
+                            />
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <span className="block text-[10px] font-medium text-zinc-600">Duração</span>
+                                <select
+                                  value={novoLugarDuracao}
+                                  onChange={(e) => setNovoLugarDuracao(Number(e.target.value))}
+                                  aria-label="Duração da parada obrigatória"
+                                  className="rb-field-pill !h-8 !text-[11px]"
+                                >
+                                  <option value={30}>30 min</option>
+                                  <option value={45}>45 min</option>
+                                  <option value={60}>60 min</option>
+                                  <option value={90}>90 min</option>
+                                  <option value={120}>120 min</option>
+                                </select>
+                              </div>
+                              <div className="space-y-1">
+                                <span className="block text-[10px] font-medium text-zinc-600">Tipo</span>
+                                <select
+                                  value={novoLugarRefeicao}
+                                  onChange={(e) =>
+                                    setNovoLugarRefeicao(
+                                      e.target.value as 'nenhuma' | 'almoco' | 'cafe' | 'jantar',
+                                    )
+                                  }
+                                  aria-label="Tipo da parada obrigatória"
+                                  className="rb-field-pill !h-8 !text-[11px]"
+                                >
+                                  <option value="nenhuma">Visita</option>
+                                  <option value="almoco">Almoço</option>
+                                  <option value="cafe">Café</option>
+                                  <option value="jantar">Jantar</option>
+                                </select>
+                              </div>
+                            </div>
+
+                            {opcoesAdicionar.length > 0 && (
+                              <div className="space-y-1">
+                                <p className="text-[10px] font-medium text-zinc-600">
+                                  Ou escolha dos pontos já encontrados
+                                </p>
+                                <div className="space-y-1">
+                                  {opcoesAdicionar.map((cand) => (
+                                    <button
+                                      key={cand.id}
+                                      type="button"
+                                      disabled={adicionandoCarregando}
+                                      onClick={() => {
+                                        void onAdicionarParadaNoDia({
+                                          ...cand,
+                                          tempoVisitaMin: novoLugarDuracao || cand.tempoVisitaMin,
+                                          refeicao: novoLugarRefeicao,
+                                          obrigatoria: true,
+                                          papel:
+                                            novoLugarRefeicao === 'almoco'
+                                              ? 'Almoço'
+                                              : novoLugarRefeicao === 'jantar'
+                                                ? 'Jantar'
+                                                : novoLugarRefeicao === 'cafe'
+                                                  ? 'Café'
+                                                  : 'Obrigatória',
+                                          motivo: 'Adicionado por você como parada obrigatória.',
+                                        });
+                                      }}
+                                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] text-zinc-800 hover:bg-white/80 disabled:opacity-50"
+                                    >
+                                      <span className="truncate">{cand.nome}</span>
+                                      <span className="shrink-0 text-[10px] text-zinc-500">
+                                        {cand.categoria}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        )}
+
+                        {adicionandoCarregando && (
+                          <p className="text-[10px] text-zinc-600">Recalculando o dia…</p>
+                        )}
+                        {adicionandoErro && (
+                          <p className="text-[10px] text-red-700" role="alert">
+                            {adicionandoErro}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   {(resultadoAlgoritmo.tempoLivre ?? []).map((intervalo, idx) => (
                     <div key={`tempo-livre-${idx}`} className="text-[11px] text-zinc-600">
