@@ -1,14 +1,12 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { buildTripDays, defaultTripDates } from '@/lib/tripDays';
-import { otimizarDia, redistribuirParadasPorProximidade } from '@/lib/otimizarDia';
-import { evalOpeningHoursForDay, isHorarioDesconhecido } from '@/lib/openingHours';
+import { curarDiasEmLotes, type BatchCurateResult } from '@/lib/curateBatches';
 import { restoreRouteSnapshot } from '@/lib/routePersistence';
 import type {
   AlgoritmoStatus,
   CidadeSelecionada,
   CuriosidadeCidade,
-  DiaPlanejado,
   FaseAnimacao,
   OrigemSelecionada,
   POI,
@@ -16,25 +14,6 @@ import type {
   ResultadoViagem,
   TrechoRota,
 } from '@/types';
-
-interface CurateTripApiResult {
-  modelo?: string;
-  tituloViagem: string;
-  resumoViagem: string;
-  dias: Array<{
-    numero: number;
-    titulo: string;
-    resumo: string;
-    paradas: Array<{
-      poiId: string;
-      tempoVisitaMin: number;
-      papel: string;
-      motivo: string;
-      isHiddenGem?: boolean;
-      refeicao: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
-    }>;
-  }>;
-}
 
 interface RouteState {
   cidade: CidadeSelecionada | null;
@@ -197,6 +176,8 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       return { ...diaBase, trechos: fallbackTrechos };
     }
 
+    const { evalOpeningHoursForDay, isHorarioDesconhecido } = await import('@/lib/openingHours');
+
     let cursor = parseHHMM(diaBase.horaInicio);
     const horaFimMin = parseHHMM(diaBase.horaFim);
     const mealWindows: Record<string, [number, number]> = { almoco: [690, 840], cafe: [900, 1020], jantar: [1110, 1230] };
@@ -344,7 +325,10 @@ async function editarParadaAtiva(input: {
   }
 
   try {
-    const travel = await loadMatrixTravel(origin, plannedStops, sourcePois);
+    const [{ otimizarDia }, travel] = await Promise.all([
+      import('@/lib/otimizarDia'),
+      loadMatrixTravel(origin, plannedStops, sourcePois),
+    ]);
     const optimized = otimizarDia({
       pois: plannedStops,
       candidatos: sourcePois,
@@ -581,27 +565,14 @@ export const useRouteStore = create<RouteState>()(
 
           set({ pois, algoritmoStatus: 'curando_ia' });
 
-          let tituloViagem = `Roteiro em ${nomeCidade}`;
-          let resumoViagem = 'Sugestão distribuindo atrações e pausas ao longo da sua estadia.';
-          let curadoPorIA = false;
-          let modeloIA: string | undefined;
-
-          let diasCurados: Array<{
-            plan: DiaPlanejado;
-            titulo: string;
-            resumo: string;
-            pois: POI[];
-            manterOrdemCurada: boolean;
-          }> = [];
-
-          try {
-            const CHUNK_SIZE = 7;
-            const poiById = new Map(pois.map((p) => [p.id, p]));
-            const usedIdsGlobal = new Set<string>();
-            const collected: typeof diasCurados = [];
-
-            for (let start = 0; start < diasPlanejados.length; start += CHUNK_SIZE) {
-              const lote = diasPlanejados.slice(start, start + CHUNK_SIZE);
+          const curadoriaResultado = await curarDiasEmLotes<POI>({
+            nomeCidade,
+            diasPlanejados,
+            pois,
+            chunkSize: 7,
+            maxRetries: 1,
+            retryDelayMs: 600,
+            fetchChunk: async (lote, idsEvitar) => {
               const curateRes = await fetch('/api/curate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -610,69 +581,29 @@ export const useRouteStore = create<RouteState>()(
                   origem: pontoBase,
                   dias: lote,
                   totalDiasViagem: diasPlanejados.length,
-                  idsEvitar: Array.from(usedIdsGlobal),
+                  idsEvitar,
                   retornaOrigem,
                   preferencia,
                   pois,
                 }),
               });
 
-              if (!curateRes.ok) continue;
-
-              const curadoria = (await curateRes.json()) as CurateTripApiResult;
-              if (start === 0) {
-                tituloViagem = curadoria.tituloViagem || tituloViagem;
-                resumoViagem = curadoria.resumoViagem || resumoViagem;
-                curadoPorIA = true;
-                modeloIA = curadoria.modelo;
+              if (!curateRes.ok) {
+                return {
+                  ok: false,
+                  status: curateRes.status,
+                  error: `Curadoria retornou HTTP ${curateRes.status}`,
+                };
               }
 
-              for (const plan of lote) {
-                const aiDay = (curadoria.dias ?? []).find((d) => d.numero === plan.numero);
-                const stops: POI[] = [];
-                for (const item of aiDay?.paradas ?? []) {
-                  const base = poiById.get(item.poiId);
-                  if (!base) continue;
-                  usedIdsGlobal.add(item.poiId);
-                  stops.push({
-                    ...base,
-                    tempoVisitaMin: item.tempoVisitaMin || base.tempoVisitaMin,
-                    papel: item.papel,
-                    motivo: item.motivo,
-                    isHiddenGem: Boolean(item.isHiddenGem),
-                    refeicao: ['almoco', 'jantar', 'cafe'].includes(item.refeicao) ? item.refeicao : 'nenhuma',
-                  });
-                }
-                if (stops.length > 0) {
-                  collected.push({
-                    plan,
-                    titulo: aiDay?.titulo || `Dia ${plan.numero} em ${nomeCidade}`,
-                    resumo: aiDay?.resumo || '',
-                    pois: stops,
-                    manterOrdemCurada: true,
-                  });
-                }
-              }
-            }
+              const curadoria = (await curateRes.json()) as BatchCurateResult;
+              return { ok: true, data: curadoria };
+            },
+          });
 
-            diasCurados = collected;
-          } catch {
-            // Fallback heurístico abaixo
-          }
-
-          if (diasCurados.length === 0) {
-            // Fallback local dividindo os POIs sem repetir entre os dias
-            const perDay = Math.max(3, Math.ceil(pois.length / diasPlanejados.length));
-            diasCurados = diasPlanejados.map((plan, idx) => ({
-              plan,
-              titulo: `Exploração pelo dia ${plan.numero}`,
-              resumo: 'Ordem equilibrando proximidade, horários e limite de refeições por dia.',
-              pois: pois.slice(idx * perDay, (idx + 1) * perDay),
-              manterOrdemCurada: false,
-            })).filter((d) => d.pois.length > 0);
-          }
-
-          diasCurados = redistribuirParadasPorProximidade(diasCurados);
+          const { tituloViagem, resumoViagem, curadoPorIA, modeloIA, aviso } = curadoriaResultado;
+          const { otimizarDia, redistribuirParadasPorProximidade } = await import('@/lib/otimizarDia');
+          const diasCurados = redistribuirParadasPorProximidade(curadoriaResultado.diasCurados);
 
           set({ algoritmoStatus: 'calculando' });
 
@@ -742,6 +673,7 @@ export const useRouteStore = create<RouteState>()(
             curadoPorIA,
             modeloIA,
             fontePois: poiData.fonte ?? 'osm',
+            ...(aviso ? { aviso } : {}),
             dias: diasValidos,
           };
 
