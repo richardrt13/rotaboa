@@ -22,11 +22,13 @@ interface MapboxFeature {
   place_name: string;
   center: [number, number];
   place_type?: string[];
-  context?: Array<{ id: string; text: string }>;
+  context?: Array<{ id: string; text: string; short_code?: string }>;
 }
 
 interface SearchContext {
   place?: { name?: string };
+  region?: { name?: string; region_code?: string; region_code_full?: string };
+  country?: { name?: string; country_code?: string };
 }
 
 interface SearchSuggestion {
@@ -62,6 +64,15 @@ function extractCity(feature: MapboxFeature): string {
 function extractContext(feature: MapboxFeature): string {
   const parts = feature.place_name.split(',').slice(1).map((p) => p.trim()).filter(Boolean);
   return parts.join(', ');
+}
+
+function extractCountryCode(context?: Array<{ id: string; short_code?: string }>): string | undefined {
+  const code = context?.find((c) => c.id.startsWith('country.'))?.short_code?.trim().toUpperCase();
+  return code && /^[A-Z]{2}$/.test(code) ? code : undefined;
+}
+
+function extractRegion(context?: Array<{ id: string; text: string }>): string | undefined {
+  return context?.find((c) => c.id.startsWith('region.'))?.text?.trim() || undefined;
 }
 
 function translateType(placeType: string | undefined): string {
@@ -129,6 +140,8 @@ async function buscarGeocoding(
       coordenadas: feature.center,
       tipo: translateType(tipoRaw),
       tipoRaw: tipoRaw ?? 'place',
+      pais: extractCountryCode(feature.context),
+      estado: extractRegion(feature.context),
     };
   });
 
@@ -175,6 +188,8 @@ async function sugerirSearchBox(
       cidade: item.context?.place?.name ?? '',
       tipo: translateType(item.feature_type),
       tipoRaw: item.feature_type ?? 'poi',
+      pais: item.context?.country?.country_code?.trim().toUpperCase() || undefined,
+      estado: item.context?.region?.name?.trim() || undefined,
     }));
 
   return res.status(200).json({ sugestoes });
@@ -221,6 +236,8 @@ async function recuperarSearchBox(
       coordenadas: [lng, lat],
       tipo: translateType(props.feature_type),
       tipoRaw: props.feature_type ?? 'poi',
+      pais: props.context?.country?.country_code?.trim().toUpperCase() || undefined,
+      estado: props.context?.region?.name?.trim() || undefined,
     },
   });
 }

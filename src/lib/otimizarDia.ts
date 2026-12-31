@@ -1,4 +1,5 @@
 import type { POI } from '../types';
+import tzlookup from '@photostructure/tz-lookup';
 import { evalOpeningHoursForDay } from './openingHours.ts';
 
 export type Refeicao = 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
@@ -26,7 +27,44 @@ const JANELAS: Record<Exclude<Refeicao, 'nenhuma'>, [number, number]> = {
   jantar: [1110, 1230],
 };
 
-export function porDoSolMinutos(data: string, lat: number, lng: number): number {
+function resolveTimeZone(lat: number, lng: number): string | undefined {
+  try {
+    return tzlookup(lat, lng);
+  } catch {
+    return undefined;
+  }
+}
+
+function utcMinutesToTimeZoneMinutes(
+  year: number,
+  month: number,
+  day: number,
+  utcHours: number,
+  timeZone: string | undefined,
+  fallbackOffsetHours: number,
+): number {
+  if (timeZone) {
+    try {
+      const utcMs = Date.UTC(year, month - 1, day, 0, Math.round(utcHours * 60), 0);
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).formatToParts(new Date(utcMs));
+      const hour = Number(parts.find((p) => p.type === 'hour')?.value);
+      const minute = Number(parts.find((p) => p.type === 'minute')?.value);
+      if (Number.isFinite(hour) && Number.isFinite(minute)) {
+        return (hour % 24) * 60 + minute;
+      }
+    } catch {
+      // fallback abaixo se o identificador IANA for invalido
+    }
+  }
+  return Math.round((((utcHours + fallbackOffsetHours) % 24) + 24) % 24 * 60);
+}
+
+export function porDoSolMinutos(data: string, lat: number, lng: number, timeZone?: string): number {
   const [year, month, day] = data.split('-').map(Number);
   const n = Math.floor((Date.UTC(year, month - 1, day) - Date.UTC(year, 0, 0)) / 86400000);
   const longitudeHour = lng / 15;
@@ -46,8 +84,8 @@ export function porDoSolMinutos(data: string, lat: number, lng: number): number 
   if (cosH <= -1) return 1439;
   const H = (Math.acos(cosH) * 180 / Math.PI) / 15;
   const utcHours = H + RA - 0.06571 * t - 6.622 - longitudeHour;
-  const timezoneHours = Math.round(lng / 15);
-  return Math.round((((utcHours + timezoneHours) % 24) + 24) % 24 * 60);
+  const tz = timeZone?.trim() || resolveTimeZone(lat, lng);
+  return utcMinutesToTimeZoneMinutes(year, month, day, utcHours, tz, Math.round(lng / 15));
 }
 
 export function redistribuirParadasPorProximidade<T extends { plan: { data: string }; pois: POI[] }>(dias: T[]): T[] {
@@ -73,7 +111,7 @@ export function redistribuirParadasPorProximidade<T extends { plan: { data: stri
         if (!center) return [];
         const meters = distance(poi, { ...poi, ...center });
         if (meters > 5000) return [];
-        const opening = poi.openingHoursRaw ? evalOpeningHoursForDay(poi.openingHoursRaw, target.plan.data, poi.pais ?? 'BR', poi.estado ?? '') : null;
+        const opening = poi.openingHoursRaw ? evalOpeningHoursForDay(poi.openingHoursRaw, target.plan.data, poi.pais ?? '', poi.estado ?? '') : null;
         if (opening?.estado === 'fechado') return [];
         return [{ targetIdx, meters }];
       }).sort((a, b) => a.meters - b.meters);
@@ -124,7 +162,7 @@ function calcularOrdem(pois: POI[], options: OpcoesOtimizacao): ParadaOtimizada[
         inicio = Math.max(chegada, min);
         if (inicio > max) { valida = false; break; }
       }
-      const horarios = poi.openingHoursRaw ? evalOpeningHoursForDay(poi.openingHoursRaw, options.data ?? new Date().toISOString().slice(0, 10), poi.pais ?? 'BR', poi.estado ?? '') : null;
+      const horarios = poi.openingHoursRaw ? evalOpeningHoursForDay(poi.openingHoursRaw, options.data ?? new Date().toISOString().slice(0, 10), poi.pais ?? '', poi.estado ?? '') : null;
       if (horarios?.estado === 'fechado') { valida = false; break; }
       const duracao = Math.max(15, poi.tempoVisitaMin || 35);
       let fim = inicio + duracao;
@@ -203,7 +241,7 @@ export function otimizarDia(options: OpcoesOtimizacao): ParadaOtimizada[] {
         const start = previousEnd + travelIn;
         const end = start + candidate.tempoVisitaMin + travelOut;
         if (end > next.inicioMin || isSunsetSensitive(candidate) && options.data && start + candidate.tempoVisitaMin > porDoSolMinutos(options.data, candidate.lat, candidate.lng)) return false;
-        const hours = candidate.openingHoursRaw ? evalOpeningHoursForDay(candidate.openingHoursRaw, options.data ?? new Date().toISOString().slice(0, 10), candidate.pais ?? 'BR', candidate.estado ?? '') : null;
+        const hours = candidate.openingHoursRaw ? evalOpeningHoursForDay(candidate.openingHoursRaw, options.data ?? new Date().toISOString().slice(0, 10), candidate.pais ?? '', candidate.estado ?? '') : null;
         if (hours?.estado === 'fechado') return false;
         if (hours?.estado === 'aberto' && !hours.intervalos.some((slot) => start >= (parseClock(slot.abre) ?? 0) && start + candidate.tempoVisitaMin <= (parseClock(slot.fecha) ?? 1440) + (slot.fechaDiaSeguinte ? 1440 : 0))) return false;
         return true;

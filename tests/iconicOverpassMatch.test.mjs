@@ -34,3 +34,31 @@ test('only exact normalized aliases with a compatible type match; wikidata wins 
   );
   assert.equal(result?.lat, center[0] + 0.02);
 });
+
+test('preserves opening_hours, country, state, and address from matched Overpass element', () => {
+  const result = matchIconWithOverpass(
+    { nome: 'Museo del Prado', categoria: 'Museu', grupo: 'atracao' },
+    [
+      {
+        type: 'way',
+        id: 10,
+        center: { lat: 40.4138, lon: -3.6921 },
+        tags: {
+          name: 'Museo del Prado',
+          tourism: 'museum',
+          opening_hours: 'Mo-Sa 10:00-20:00; Su 10:00-19:00',
+          'addr:country': 'es',
+          'addr:state': 'Madrid',
+          'addr:street': 'Calle de Ruiz de Alarcón',
+          'addr:housenumber': '23',
+        },
+      },
+    ],
+    40.4168,
+    -3.7038,
+  );
+  assert.equal(result?.openingHoursRaw, 'Mo-Sa 10:00-20:00; Su 10:00-19:00');
+  assert.equal(result?.pais, 'ES');
+  assert.equal(result?.estado, 'Madrid');
+  assert.equal(result?.endereco, 'Calle de Ruiz de Alarcón, 23');
+});
