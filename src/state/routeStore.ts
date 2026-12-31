@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { buildTripDays, defaultTripDates } from '@/lib/tripDays';
 import { otimizarDia, redistribuirParadasPorProximidade } from '@/lib/otimizarDia';
-import { evalOpeningHoursForDay } from '@/lib/openingHours';
+import { evalOpeningHoursForDay, isHorarioDesconhecido } from '@/lib/openingHours';
 import { restoreRouteSnapshot } from '@/lib/routePersistence';
 import type {
   AlgoritmoStatus,
@@ -210,7 +210,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       const dist = leg ? leg.distanceM : parada.distanciaTrechoM;
       const chegadaBruta = cursor + desloc;
       const horarios = parada.openingHoursRaw
-        ? evalOpeningHoursForDay(parada.openingHoursRaw, diaBase.data, parada.pais ?? 'BR', parada.estado ?? '')
+        ? evalOpeningHoursForDay(parada.openingHoursRaw, diaBase.data, parada.pais ?? '', parada.estado ?? '')
         : null;
       const abreMin = parada.abre ? parseHHMM(parada.abre) : undefined;
       const refeicao = parada.refeicao ?? 'nenhuma';
@@ -254,6 +254,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
         saidaMin: saida,
         chegadaFormatada: formatHHMM(chegada),
         saidaFormatada: formatHHMM(saida),
+        horarioDesconhecido: isHorarioDesconhecido(parada.openingHoursRaw, horarios?.estado, parada.abre, parada.fecha),
       });
     }
     if (invalidIds.size) {
@@ -557,6 +558,8 @@ export const useRouteStore = create<RouteState>()(
             radius: String(raio),
             dias: String(diasPlanejados.length),
           });
+          if (cidade?.pais) poiParams.set('pais', cidade.pais);
+          if (cidade?.estado) poiParams.set('estado', cidade.estado);
           const poiRes = await fetch(`/api/pois?${poiParams.toString()}`);
           if (!poiRes.ok) {
             throw new Error('Não foi possível consultar os lugares desta região.');

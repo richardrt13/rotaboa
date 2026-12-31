@@ -18,6 +18,8 @@ export interface CidadeSelecionada {
   nomeCompleto: string;
   lat: number;
   lng: number;
+  pais?: string;
+  estado?: string;
 }
 
 export interface OrigemSelecionada {
@@ -103,6 +105,7 @@ export interface ParadaComHorario {
   openingHoursRaw?: string;
   pais?: string;
   estado?: string;
+  horarioDesconhecido?: boolean;
 }
 
 export interface TrechoRota {
@@ -162,4 +165,6 @@ export interface SugestaoLugar {
   coordenadas: [number, number];
   tipo: string;
   tipoRaw: string;
+  pais?: string;
+  estado?: string;
 }

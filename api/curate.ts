@@ -13,6 +13,7 @@ interface VercelLikeRes {
 
 import { evalOpeningHoursForDay } from '../src/lib/openingHours.js';
 import { buildGeminiHeliumRequest } from '../src/lib/geminiHeliumRequest.js';
+import { buildCompactPoisForCurate } from '../src/lib/curateHours.js';
 
 interface CandidatePOI {
   id: string;
@@ -154,47 +155,13 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const totalDias = body.totalDiasViagem ?? body.dias.length;
   const evitarSet = new Set(body.idsEvitar ?? []);
 
-  // Avalia abertura/fechamento por dia do roteiro usando opening_hours do OSM.
-  const horariosPorDia = new Map<string, Array<{ intervalos: Array<{ abre: string; fecha: string }>; estado: string; feriado: boolean } | null>>();
-  for (const dia of body.dias) {
-    const lista: Array<{ intervalos: Array<{ abre: string; fecha: string }>; estado: string; feriado: boolean } | null> = [];
-    for (const p of body.pois.slice(0, 80)) {
-      const avaliado =
-        p.openingHoursRaw
-          ? evalOpeningHoursForDay(p.openingHoursRaw, dia.data, p.pais ?? 'BR', p.estado ?? '')
-          : null;
-      lista.push(avaliado);
-    }
-    horariosPorDia.set(dia.data, lista);
-  }
-
-  const primeiroDia = body.dias[0]?.data ?? '';
-  const horariosPrimeiroDia = horariosPorDia.get(primeiroDia) ?? [];
-
-  const compactPois = body.pois.slice(0, 80).map((p, idx) => {
-      const h = horariosPrimeiroDia[idx];
-      const intervalo = h?.estado === 'aberto' ? h.intervalos[0] : undefined;
-      const horarioDesconhecido = !p.openingHoursRaw || h?.estado === 'desconhecido';
-    return {
-      id: p.id,
-      nome: p.nome,
-      categoria: p.categoria,
-      grupo: p.grupo,
-      subtipo: p.subtipo,
-      lat: Number(p.lat.toFixed(5)),
-      lng: Number(p.lng.toFixed(5)),
-      visitaSugeridaMin: p.tempoVisitaMin,
-      abre: intervalo?.abre ?? (horarioDesconhecido ? p.abre ?? null : null),
-      fecha: intervalo?.fecha ?? (horarioDesconhecido ? p.fecha ?? null : null),
-      fechadoNoDia: h?.estado === 'fechado',
-      conferirHorarioFeriado: Boolean(h?.feriado),
-      openingHoursRaw: p.openingHoursRaw ?? null,
-      relevancia: p.destaque ?? 0,
-      ...(p.iconePrincipal ? { iconePrincipal: true } : {}),
-      potencialJoia: Boolean(p.potencialJoia),
-      ...(evitarSet.has(p.id) ? { jaUsadoEmDiaAnterior: true } : {}),
-    };
-  });
+  // Avalia abertura/fechamento de CADA dia do roteiro usando opening_hours do OSM.
+  const compactPois = buildCompactPoisForCurate(
+    body.pois,
+    body.dias,
+    evitarSet,
+    evalOpeningHoursForDay,
+  );
 
   const sistema = `
 Você é um curador local sênior do RotaBoa criando roteiros DIA A DIA coerentes, memoráveis e humanos.
@@ -214,10 +181,10 @@ Regras obrigatórias:
    - Janela <= 2h30: no máximo 1 parada leve (café/padaria/sorveteria) ou 1 refeição se coincidir com almoço/jantar.
    - Janela 3h–5h: no máximo 1 refeição principal e, opcionalmente, 1 pausa rápida de café/bar.
    - Janela 6h+: no máximo 2 refeições principais (almoço e jantar) e 1 pausa leve de café/sobremesa/bar.
-   - Nunca marque almoço às 09:00 nem bar noturno de manhã. Respeite "abre" e "fecha" quando informados.
+   - Nunca marque almoço às 09:00 nem bar noturno de manhã. Consulte sempre "horariosPorDia" para a data exata ("data") daquele dia: nunca agende um local em uma data marcada como "fechado" e respeite os intervalos abertos listados (intervalos com "(+1)" terminam na madrugada seguinte).
    - Em cada parada, informe "refeicao" como "almoco", "jantar", "cafe" ou "nenhuma". Use "nenhuma" para atrações; marque restaurantes, cafés, bares, padarias e sorveterias conforme o papel de refeição, inclusive bares.
    - O código calcula horário e rótulo final da refeição; não determine isso pelo campo "papel".
-   - Se "conferirHorarioFeriado" for true, inclua "confira o horário no feriado" no motivo.
+   - Se a data em "horariosPorDia" contiver "(feriado?)" ou "conferirHorarioFeriado" for true, inclua "confira o horário no feriado" no motivo.
 4. Agrupe geograficamente as paradas de cada dia (um bairro/eixo por dia ou bloco) para evitar zigue-zague.
 5. Descarte qualquer local administrativo, comercial sem graça ou rede genérica.
 6. Use EXCLUSIVAMENTE poiIds da lista fornecida. Retorne TODOS os dias solicitados com o mesmo "numero".

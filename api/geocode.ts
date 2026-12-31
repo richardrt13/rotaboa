@@ -20,7 +20,7 @@ interface MapboxFeature {
   place_name: string;
   place_type?: string[];
   center: [number, number];
-  context?: Array<{ id: string; text: string }>;
+  context?: Array<{ id: string; text: string; short_code?: string }>;
 }
 
 export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
@@ -73,6 +73,11 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
     const cidadeNome = cityFeature?.place_name ?? cidade;
     const cidadeCentro = cityFeature?.center ?? ([lng, lat] as [number, number]);
     const endereco = addressFeature?.place_name ?? `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    const countryCtx = (cityFeature?.context ?? addressFeature?.context)?.find((c) => c.id.startsWith('country.'));
+    const regionCtx = (cityFeature?.context ?? addressFeature?.context)?.find((c) => c.id.startsWith('region.'));
+    const paisRaw = countryCtx?.short_code?.trim().toUpperCase();
+    const pais = paisRaw && /^[A-Z]{2}$/.test(paisRaw) ? paisRaw : undefined;
+    const estado = regionCtx?.text?.trim() || undefined;
 
     return res.status(200).json({
       lat,
@@ -82,6 +87,8 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       cidadeCentro,
       endereco,
       nome: endereco,
+      pais,
+      estado,
     });
   } catch {
     return res.status(500).json({ error: 'Falha ao obter endereço para as coordenadas' });

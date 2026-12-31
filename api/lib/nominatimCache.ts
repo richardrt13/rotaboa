@@ -10,6 +10,9 @@ interface CacheEntry {
   lon: number;
   display_name: string;
   type: string;
+  openingHoursRaw?: string;
+  pais?: string;
+  estado?: string;
   ts: number;
 }
 

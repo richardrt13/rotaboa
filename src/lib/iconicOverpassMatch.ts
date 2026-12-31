@@ -18,6 +18,10 @@ export interface IconicOverpassMatch {
   lng: number;
   display_name: string;
   type: string;
+  openingHoursRaw?: string;
+  pais?: string;
+  estado?: string;
+  endereco?: string;
 }
 
 const FOOD_AMENITIES = new Set(['restaurant', 'cafe', 'bakery', 'bar', 'pub', 'ice_cream']);
@@ -86,10 +90,20 @@ export function matchIconWithOverpass(
   const best = matches[0];
   if (!best) return null;
   const tags = best.el.tags ?? {};
+  const street = tags['addr:street'];
+  const number = tags['addr:housenumber'];
+  const suburb = tags['addr:suburb'] || tags['addr:neighbourhood'];
+  const endereco = street && number ? `${street}, ${number}` : street || suburb || '';
+  const paisRaw = tags['addr:country']?.trim().toUpperCase();
+  const pais = paisRaw && /^[A-Z]{2}$/.test(paisRaw) ? paisRaw : undefined;
   return {
     lat: best.lat,
     lng: best.lng,
     display_name: tags.name ?? tags['name:pt'] ?? tags.official_name ?? seed.nome,
     type: tags.type ?? tags.tourism ?? tags.natural ?? tags.amenity ?? tags.leisure ?? 'osm_match',
+    openingHoursRaw: tags.opening_hours?.trim() || undefined,
+    pais,
+    estado: tags['addr:state']?.trim() || undefined,
+    endereco,
   };
 }

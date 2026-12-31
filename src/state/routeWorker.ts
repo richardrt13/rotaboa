@@ -1,4 +1,4 @@
-import { evalOpeningHoursForDay } from '@/lib/openingHours';
+import { evalOpeningHoursForDay, isHorarioDesconhecido } from '@/lib/openingHours';
 
 interface POI {
   id: string;
@@ -75,6 +75,7 @@ interface ParadaComHorario {
   openingHoursRaw?: string;
   pais?: string;
   estado?: string;
+  horarioDesconhecido?: boolean;
 }
 
 function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -174,7 +175,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
     ...pois.map((p) => {
       const horariosDoDia =
         p.openingHoursRaw
-          ? evalOpeningHoursForDay(p.openingHoursRaw, dataRef, p.pais ?? 'BR', p.estado ?? '')
+          ? evalOpeningHoursForDay(p.openingHoursRaw, dataRef, p.pais ?? '', p.estado ?? '')
           : (p.abre && p.fecha ? { abre: p.abre, fecha: p.fecha } : null);
       const intervalo = horariosDoDia && 'intervalos' in horariosDoDia ? horariosDoDia.intervalos[0] : horariosDoDia;
       const fechado = horariosDoDia && 'estado' in horariosDoDia && horariosDoDia.estado === 'fechado';
@@ -384,6 +385,10 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
     tempoDeslocamentoTotalMin += desloc;
     tempoVisitaTotalMin += ponto.tempoVisitaMin;
 
+    const avaliado = poi.openingHoursRaw
+      ? evalOpeningHoursForDay(poi.openingHoursRaw, dataRef, poi.pais ?? '', poi.estado ?? '')
+      : null;
+
     paradasComHorario.push({
       poiId: poi.id,
       nome: poi.nome,
@@ -406,10 +411,11 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
       motivo: meal && /almoço|almoco|jantar|café|cafe/i.test(poi.motivo ?? '') ? 'Pausa para refeição encaixada no horário calculado do dia.' : poi.motivo,
       isHiddenGem: poi.isHiddenGem,
       refeicao: poi.refeicao ?? 'nenhuma',
-      conferirHorarioFeriado: poi.openingHoursRaw ? evalOpeningHoursForDay(poi.openingHoursRaw, dataRef, poi.pais ?? 'BR', poi.estado ?? '').feriado : false,
+      conferirHorarioFeriado: avaliado?.feriado ?? false,
       openingHoursRaw: poi.openingHoursRaw,
       pais: poi.pais,
       estado: poi.estado,
+      horarioDesconhecido: isHorarioDesconhecido(poi.openingHoursRaw, avaliado?.estado, poi.abre, poi.fecha),
     });
 
     cursorMin = saida;

@@ -64,6 +64,7 @@ const FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
 import { evalOpeningHoursForDay } from '../src/lib/openingHours.js';
 import { matchIconWithOverpass } from '../src/lib/iconicOverpassMatch.js';
+import { buildOsmAddress, mergeOverpassTagsIntoIcon, normalizeCountryCode } from '../src/lib/poiIconMerge.js';
 
 const ICONIC_SCHEMA = {
   type: 'OBJECT',
@@ -109,14 +110,19 @@ function normalizeName(raw: string): string {
 }
 
 /**
- * Avalia opening_humbs para uma data de referência (hoje) apenas para
- * expor abre/fecha iniciais. A avaliação exata por dia do roteiro ocorre
+ * Avalia opening_hours para uma data de referência (hoje) usando país/região
+ * reais do local ou destino. A avaliação exata por dia do roteiro ocorre
  * em /api/curate e no routeWorker via evalOpeningHoursForDay.
  */
-function evalHoursReference(raw: string | undefined): { abre?: string; fecha?: string } {
-  if (!raw) return {};
-  const ref = new Date().toISOString().slice(0, 10);
-  const avaliado = evalOpeningHoursForDay(raw, ref);
+function evalHoursReference(
+  raw: string | undefined,
+  pais?: string,
+  estado?: string,
+  dateISO?: string,
+): { abre?: string; fecha?: string } {
+  if (!raw?.trim()) return {};
+  const ref = dateISO ?? new Date().toISOString().slice(0, 10);
+  const avaliado = evalOpeningHoursForDay(raw, ref, pais ?? '', estado ?? '');
   return avaliado.estado === 'aberto' ? avaliado.intervalos[0] ?? {} : {};
 }
 
@@ -175,16 +181,6 @@ function categorize(tags: Record<string, string>): {
     return { categoria: 'Patrimônio', subtipo: historic, grupo: 'atracao', tempoVisitaMin: 50 };
   }
   return { categoria: 'Ponto turístico', subtipo: 'turismo', grupo: 'atracao', tempoVisitaMin: 35 };
-}
-
-function buildAddress(tags: Record<string, string>): string {
-  const street = tags['addr:street'];
-  const number = tags['addr:housenumber'];
-  const suburb = tags['addr:suburb'] || tags['addr:neighbourhood'];
-  if (street && number) return `${street}, ${number}`;
-  if (street) return street;
-  if (suburb) return suburb;
-  return '';
 }
 
 const ATR_OUT_LIMIT = 600;
@@ -309,13 +305,75 @@ Para cada item informe:
 
 import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './lib/nominatimCache.js';
 
+async function resolveDestinationRegion(
+  lat: number,
+  lng: number,
+  paramPais?: string,
+  paramEstado?: string,
+): Promise<{ pais?: string; estado?: string }> {
+  const paisParam = normalizeCountryCode(paramPais);
+  const estadoParam = paramEstado?.trim() || undefined;
+  if (paisParam) return { pais: paisParam, estado: estadoParam };
+
+  const cacheKey = `reverse-v1|${lat.toFixed(2)}|${lng.toFixed(2)}`;
+  const cached = nominatimCacheGet(cacheKey);
+  if (cached?.pais) {
+    return { pais: normalizeCountryCode(cached.pais), estado: cached.estado || estadoParam };
+  }
+
+  const params = new URLSearchParams({
+    lat: String(lat),
+    lon: String(lng),
+    format: 'jsonv2',
+    addressdetails: '1',
+  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await nominatimRateLimited(async () => {
+      return fetch(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`, {
+        headers: {
+          'User-Agent': 'RotaBoa/1.0 (+https://rotaboa-rust.vercel.app)',
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return { pais: undefined, estado: estadoParam };
+    const data = (await resp.json()) as {
+      display_name?: string;
+      type?: string;
+      address?: { country_code?: string; state?: string; region?: string };
+    };
+    const pais = normalizeCountryCode(data.address?.country_code);
+    const estado = data.address?.state?.trim() || data.address?.region?.trim() || estadoParam;
+    if (pais) {
+      nominatimCacheSet(cacheKey, {
+        lat,
+        lon: lng,
+        display_name: data.display_name ?? '',
+        type: data.type ?? 'reverse',
+        pais,
+        estado,
+      });
+    }
+    return { pais, estado };
+  } catch {
+    clearTimeout(timer);
+    return { pais: undefined, estado: estadoParam };
+  }
+}
+
 async function geocodeNominatim(
   seed: IconicSeed,
   cidade: string,
   centerLat: number,
   centerLng: number,
+  destinoPais?: string,
+  destinoEstado?: string,
 ): Promise<PoiResult | null> {
-  const cacheKey = `v2|${normalizeName(seed.nome)}|${normalizeName(cidade)}`;
+  const cacheKey = `v3|${normalizeName(seed.nome)}|${normalizeName(cidade)}`;
   const cached = nominatimCacheGet(cacheKey);
   if (cached) {
     const lat = cached.lat;
@@ -323,6 +381,10 @@ async function geocodeNominatim(
     if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
     const addrParts = (cached.display_name ?? '').split(',').map((s) => s.trim()).slice(1, 3).join(', ');
     const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
+    const pais = normalizeCountryCode(cached.pais) ?? destinoPais;
+    const estado = cached.estado?.trim() || destinoEstado || '';
+    const openingHoursRaw = cached.openingHoursRaw?.trim() || undefined;
+    const { abre, fecha } = evalHoursReference(openingHoursRaw, pais, estado);
     return {
       id: `icon-${cached.lat}-${cached.lon}`,
       nome: seed.nome.trim(),
@@ -333,6 +395,11 @@ async function geocodeNominatim(
       lng,
       endereco: addrParts,
       tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
+      abre,
+      fecha,
+      openingHoursRaw,
+      pais,
+      estado,
       fonte: 'osm',
       destaque: 25,
       potencialJoia: false,
@@ -355,6 +422,8 @@ async function geocodeNominatim(
     limit: '1',
     viewbox,
     bounded: '1',
+    addressdetails: '1',
+    extratags: '1',
   });
 
   const controller = new AbortController();
@@ -377,6 +446,8 @@ async function geocodeNominatim(
       lon: string;
       display_name?: string;
       type?: string;
+      address?: { country_code?: string; state?: string; region?: string };
+      extratags?: { opening_hours?: string };
     }>;
     const item = arr?.[0];
     if (!item) return null;
@@ -385,10 +456,23 @@ async function geocodeNominatim(
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
     if (haversineM(centerLat, centerLng, lat, lng) > 25000) return null;
 
-    nominatimCacheSet(cacheKey, { lat, lon: lng, display_name: item.display_name ?? '', type: item.type ?? '' });
+    const openingHoursRaw = item.extratags?.opening_hours?.trim() || undefined;
+    const pais = normalizeCountryCode(item.address?.country_code) ?? destinoPais;
+    const estado = item.address?.state?.trim() || item.address?.region?.trim() || destinoEstado || '';
+
+    nominatimCacheSet(cacheKey, {
+      lat,
+      lon: lng,
+      display_name: item.display_name ?? '',
+      type: item.type ?? '',
+      openingHoursRaw,
+      pais,
+      estado,
+    });
 
     const addrParts = (item.display_name ?? '').split(',').map((s) => s.trim()).slice(1, 3).join(', ');
     const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
+    const { abre, fecha } = evalHoursReference(openingHoursRaw, pais, estado);
 
     return {
       id: `icon-${item.place_id}`,
@@ -400,6 +484,11 @@ async function geocodeNominatim(
       lng,
       endereco: addrParts,
       tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
+      abre,
+      fecha,
+      openingHoursRaw,
+      pais,
+      estado,
       fonte: 'osm',
       destaque: 25,
       potencialJoia: false,
@@ -417,6 +506,8 @@ async function resolveIconicPois(
   centerLng: number,
   dias: number,
   elements: OverpassElement[],
+  destinoPais?: string,
+  destinoEstado?: string,
 ): Promise<PoiResult[]> {
   const seeds = await fetchIconicSeeds(cidade, dias);
   if (seeds.length === 0) return [];
@@ -434,6 +525,10 @@ async function resolveIconicPois(
         // Descarte o match distante e tente o geocodificador abaixo.
       } else {
         const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
+        const pais = normalizeCountryCode(match.pais) ?? destinoPais;
+        const estado = match.estado?.trim() || destinoEstado || '';
+        const openingHoursRaw = match.openingHoursRaw?.trim() || undefined;
+        const { abre, fecha } = evalHoursReference(openingHoursRaw, pais, estado);
         results.push({
           id: `icon-osm-${normalizeName(seed.nome)}`,
           nome: seed.nome.trim(),
@@ -442,8 +537,13 @@ async function resolveIconicPois(
           grupo,
           lat,
           lng,
-          endereco: '',
+          endereco: match.endereco ?? '',
           tempoVisitaMin: Math.min(180, Math.max(25, Math.round(seed.tempoVisitaMin || 55))),
+          abre,
+          fecha,
+          openingHoursRaw,
+          pais,
+          estado,
           fonte: 'osm',
           destaque: 25,
           potencialJoia: false,
@@ -454,7 +554,7 @@ async function resolveIconicPois(
     }
 
     // 2) Nao achou no Overpass: geocodifica via Nominatim (com cache e rate limit)
-    const geo = await geocodeNominatim(seed, cidade, centerLat, centerLng);
+    const geo = await geocodeNominatim(seed, cidade, centerLat, centerLng, destinoPais, destinoEstado);
     if (geo) {
       results.push(geo);
     } else {
@@ -487,6 +587,8 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const latStr = getParam(req, 'lat');
   const lngStr = getParam(req, 'lng');
   const cidade = getParam(req, 'cidade')?.trim() ?? '';
+  const paisParam = getParam(req, 'pais');
+  const estadoParam = getParam(req, 'estado');
   const diasParam = Math.min(30, Math.max(1, Math.round(Number(getParam(req, 'dias') || 1))));
   const radiusParam = Number(getParam(req, 'radius') || 10000);
   const radiusM = Math.min(14000, Math.max(4000, Number.isFinite(radiusParam) ? radiusParam : 10000));
@@ -499,23 +601,30 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   try {
+    // Resolve país/região reais do destino (query params ou /reverse em cache no Nominatim)
+    const destino = await resolveDestinationRegion(lat, lng, paisParam, estadoParam);
+    const destinoPais = destino.pais;
+    const destinoEstado = destino.estado ?? '';
+
     // Overpass primeiro: necessario para pré-match de ícones pelo nome antes do Nominatim
     const elements = await fetchOverpass(buildOverpassQuery(lat, lng, radiusM));
     logOverpassLimits(elements);
 
     // Âncoras icônicas: casa com Overpass pelo nome; geocodifica só o que faltar (Nominatim com cache + 1 req/s)
     const icones = cidade
-      ? await resolveIconicPois(cidade, lat, lng, diasParam, elements)
+      ? await resolveIconicPois(cidade, lat, lng, diasParam, elements, destinoPais, destinoEstado)
       : [];
 
     const seenNames = new Set<string>();
     const mergedIcones: PoiResult[] = [];
+    const iconByNormName = new Map<string, PoiResult>();
 
     for (const ic of icones) {
       const norm = normalizeName(ic.nome);
       if (!norm || seenNames.has(norm)) continue;
       seenNames.add(norm);
       mergedIcones.push(ic);
+      iconByNormName.set(norm, ic);
     }
 
     const atracoesOsm: PoiResult[] = [];
@@ -534,17 +643,27 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       if (typeof elLat !== 'number' || typeof elLng !== 'number') continue;
 
       const norm = normalizeName(nome);
+      const existingIconByName = iconByNormName.get(norm);
+      if (existingIconByName) {
+        mergeOverpassTagsIntoIcon(existingIconByName, tags, evalHoursReference, destinoPais, destinoEstado);
+        continue;
+      }
       if (seenNames.has(norm)) continue;
-      // Evita duplicata com ícone muito próximo
-      const dupNearby = mergedIcones.some(
+      // Evita duplicata com ícone muito próximo, preservando opening_hours/endereço/país do elemento OSM
+      const dupIcon = mergedIcones.find(
         (ic) => haversineM(ic.lat, ic.lng, elLat, elLng) < 85 && (norm.includes(normalizeName(ic.nome)) || normalizeName(ic.nome).includes(norm)),
       );
-      if (dupNearby) continue;
+      if (dupIcon) {
+        mergeOverpassTagsIntoIcon(dupIcon, tags, evalHoursReference, destinoPais, destinoEstado);
+        continue;
+      }
       seenNames.add(norm);
 
       const cat = categorize(tags);
-      const openingHoursRaw = tags.opening_hours ?? undefined;
-      const { abre, fecha } = evalHoursReference(openingHoursRaw);
+      const pais = normalizeCountryCode(tags['addr:country']) ?? destinoPais;
+      const estado = tags['addr:state']?.trim() || destinoEstado || '';
+      const openingHoursRaw = tags.opening_hours?.trim() || undefined;
+      const { abre, fecha } = evalHoursReference(openingHoursRaw, pais, estado);
       const temWiki = Boolean(tags.wikipedia || tags.wikidata);
       const destaque =
         (tags.wikipedia ? 6 : 0) +
@@ -571,13 +690,13 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
         grupo: cat.grupo,
         lat: elLat,
         lng: elLng,
-        endereco: buildAddress(tags),
+        endereco: buildOsmAddress(tags),
         tempoVisitaMin: cat.tempoVisitaMin,
         abre,
         fecha,
         openingHoursRaw,
-        pais: tags['addr:country'] ?? 'BR',
-        estado: tags['addr:state'] ?? '',
+        pais,
+        estado,
         fonte: 'osm',
         destaque,
         potencialJoia,

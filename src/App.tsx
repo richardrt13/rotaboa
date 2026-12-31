@@ -117,14 +117,28 @@ export default function App() {
 
   const onSelecionarCidade = (s: SugestaoLugar) => {
     const [lng, lat] = s.coordenadas;
-    setCidade({ nome: s.titulo, nomeCompleto: s.nome, lat, lng });
+    setCidade({
+      nome: s.titulo,
+      nomeCompleto: s.nome,
+      lat,
+      lng,
+      pais: s.pais,
+      estado: s.estado,
+    });
   };
 
   const onSelecionarOrigem = (s: SugestaoLugar) => {
     const [lng, lat] = s.coordenadas;
     setOrigem({ lat, lng, nome: s.nome });
     if (!cidade && s.cidade) {
-      setCidade({ nome: s.cidade, nomeCompleto: s.cidade, lat, lng });
+      setCidade({
+        nome: s.cidade,
+        nomeCompleto: s.cidade,
+        lat,
+        lng,
+        pais: s.pais,
+        estado: s.estado,
+      });
     }
   };
 
@@ -155,6 +169,8 @@ export default function App() {
         cidadeNome?: string;
         cidadeCentro?: [number, number];
         endereco?: string;
+        pais?: string;
+        estado?: string;
       };
 
       if (dados.cidade) {
@@ -164,6 +180,8 @@ export default function App() {
           nomeCompleto: dados.cidadeNome || dados.cidade,
           lat: cLat,
           lng: cLng,
+          pais: dados.pais,
+          estado: dados.estado,
         });
       }
 
@@ -617,6 +635,9 @@ export default function App() {
                                       : ''}
                                   {parada.categoria}
                                   {parada.conferirHorarioFeriado ? ' · confira o horário no feriado' : ''}
+                                  {(parada.horarioDesconhecido || (!parada.openingHoursRaw && !parada.abre && !parada.fecha))
+                                    ? ' · horário desconhecido'
+                                    : ''}
                                 </div>
                                 {parada.motivo && (
                                   <p className="text-[11px] leading-snug text-zinc-700 mt-0.5">
