@@ -1,12 +1,15 @@
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Clock,
+  CloudRain,
   LocateFixed,
   MapPin,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   Repeat2,
   RotateCcw,
+  Sun,
   Trash2,
 } from 'lucide-react';
 import { GlassSurfaceProvider } from '@/components/liquid-glass/glass-surface';
@@ -20,6 +23,7 @@ import { LocationField } from '@/components/LocationField';
 import { buildTripDays } from '@/lib/tripDays';
 import { alternativasProximas } from '@/lib/routeEditing';
 import { horaTerminoRota } from '@/lib/routeSummary';
+import { OPEN_METEO_ATTRIBUTION_TEXT, OPEN_METEO_ATTRIBUTION_URL } from '@/lib/weatherConfig';
 import { useRouteStore } from '@/state/routeStore';
 import type { SugestaoLugar } from '@/types';
 
@@ -75,6 +79,9 @@ export default function App() {
     selecionarDia,
     removerParada,
     trocarParada,
+    atualizarClima,
+    aceitarSugestaoClima,
+    descartarSugestaoClima,
     repetirAnimacao,
     gerarRoteiro,
     reiniciar,
@@ -88,6 +95,7 @@ export default function App() {
   const [segundosPensando, setSegundosPensando] = useState(0);
   const [trocaAbertaId, setTrocaAbertaId] = useState<string | null>(null);
   const [paradaEditandoId, setParadaEditandoId] = useState<string | null>(null);
+  const [atualizandoClima, setAtualizandoClima] = useState(false);
   const conteudoPainelRef = useRef<HTMLDivElement>(null);
 
   const processando =
@@ -620,6 +628,76 @@ export default function App() {
                       <p className="pt-1 text-[11px] text-zinc-600">
                         Termina às {terminoRota}
                       </p>
+                    )}
+                    {resultadoAlgoritmo.clima && (
+                      <div className="mt-2 rounded-xl bg-white/60 px-2.5 py-2 ring-1 ring-zinc-900/8 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-800 min-w-0">
+                            {resultadoAlgoritmo.clima.chuva ? (
+                              <CloudRain className="size-3.5 shrink-0 text-zinc-700" />
+                            ) : (
+                              <Sun className="size-3.5 shrink-0 text-zinc-700" />
+                            )}
+                            <span className="truncate">{resultadoAlgoritmo.clima.resumo}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={atualizandoClima}
+                            onClick={async () => {
+                              setAtualizandoClima(true);
+                              await atualizarClima();
+                              setAtualizandoClima(false);
+                            }}
+                            title="Atualizar previsão do tempo"
+                            aria-label="Atualizar previsão do tempo"
+                            className="shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] text-zinc-700 ring-1 ring-zinc-900/10 hover:bg-white/80 disabled:opacity-50"
+                          >
+                            <RefreshCw className={`size-2.5 ${atualizandoClima ? 'animate-spin' : ''}`} />
+                            Atualizar
+                          </button>
+                        </div>
+                        {resultadoAlgoritmo.clima.aviso && (
+                          <p className="text-[10px] leading-snug text-zinc-700">
+                            {resultadoAlgoritmo.clima.aviso}
+                          </p>
+                        )}
+                        <a
+                          href={OPEN_METEO_ATTRIBUTION_URL}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-block text-[9px] text-zinc-500 underline hover:text-zinc-800"
+                        >
+                          {OPEN_METEO_ATTRIBUTION_TEXT}
+                        </a>
+                      </div>
+                    )}
+                    {resultadoAlgoritmo.sugestaoClima && (
+                      <div
+                        role="status"
+                        className="mt-2 rounded-xl bg-amber-50/90 px-2.5 py-2 ring-1 ring-amber-900/15 space-y-1.5"
+                      >
+                        <p className="text-[11px] leading-snug text-amber-950">
+                          {resultadoAlgoritmo.sugestaoClima.motivo}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void aceitarSugestaoClima();
+                            }}
+                            className="rounded-full bg-zinc-900 px-2.5 py-1 text-[10px] font-medium text-zinc-50 hover:bg-zinc-800"
+                          >
+                            Aceitar troca
+                          </button>
+                          <button
+                            type="button"
+                            onClick={descartarSugestaoClima}
+                            className="rounded-full px-2.5 py-1 text-[10px] text-zinc-800 ring-1 ring-zinc-900/15 hover:bg-white/80"
+                          >
+                            Manter como está
+                          </button>
+                        </div>
+                      </div>
                     )}
                   </div>
 

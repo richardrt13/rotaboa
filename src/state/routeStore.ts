@@ -52,6 +52,9 @@ interface RouteState {
   selecionarDia: (idx: number) => void;
   removerParada: (poiId: string) => Promise<boolean>;
   trocarParada: (poiId: string, replacementPoiId: string) => Promise<boolean>;
+  atualizarClima: () => Promise<void>;
+  aceitarSugestaoClima: () => Promise<boolean>;
+  descartarSugestaoClima: () => void;
   repetirAnimacao: () => void;
   gerarRoteiro: () => Promise<boolean>;
   reiniciar: () => void;
@@ -229,6 +232,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       cursor = saida;
       paradasAtualizadas.push({
         ...parada,
+        ordem: paradasAtualizadas.length + 1,
         papel: janela ? ({ almoco: 'Almoço', cafe: 'Café', jantar: 'Jantar' } as Record<string, string>)[refeicao] : /almoço|almoco|jantar|café|cafe/i.test(parada.papel ?? '') ? 'Parada' : parada.papel,
         motivo: janela && /almoço|almoco|jantar|café|cafe/i.test(parada.motivo ?? '') ? 'Refeição encaixada no horário calculado do dia.' : parada.motivo,
         tempoDeslocamentoMin: desloc,
@@ -245,7 +249,10 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       if (stops.length < diaBase.paradasComHorario.length) {
         const byId = new Map(diaBase.paradasComHorario.map((p) => [p.poiId, p]));
         const origin = diaBase.polyline[0];
-        const remaining = stops.map((p) => byId.get(p.poiId)!).filter(Boolean);
+        const remaining = stops
+          .map((p) => byId.get(p.poiId)!)
+          .filter(Boolean)
+          .map((p, idx) => ({ ...p, ordem: idx + 1 }));
         const nextBase = {
           ...diaBase,
           paradasComHorario: remaining,
@@ -288,6 +295,22 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
 }
 
 type RouteSetter = (partial: Partial<RouteState> | ((state: RouteState) => Partial<RouteState>)) => void;
+
+async function fetchPrevisoesPorDia(
+  lat: number,
+  lng: number,
+  datas: string[],
+): Promise<Record<string, import('@/lib/weatherPlanning').PrevisaoDia>> {
+  try {
+    const resp = await fetch(`/api/weather?lat=${lat}&lng=${lng}&tz=auto`);
+    if (!resp.ok) return {};
+    const raw = (await resp.json()) as import('@/lib/weatherPlanning').OpenMeteoRawResponse;
+    const { agruparPrevisaoPorDia } = await import('@/lib/weatherPlanning');
+    return agruparPrevisaoPorDia(raw, datas);
+  } catch {
+    return {};
+  }
+}
 
 async function editarParadaAtiva(input: {
   get: () => RouteState;
@@ -446,6 +469,94 @@ export const useRouteStore = create<RouteState>()(
       removerParada: async (poiId) => editarParadaAtiva({ get, set, poiId }),
       trocarParada: async (poiId, replacementPoiId) => editarParadaAtiva({ get, set, poiId, replacementPoiId }),
 
+      atualizarClima: async () => {
+        const state = get();
+        const trip = state.resultadoViagem;
+        const baseDay = state.resultadoAlgoritmo;
+        const ponto = state.cidade ?? state.origem;
+        if (!trip || !baseDay || !ponto) return;
+        const datas = trip.dias.map((d) => d.data);
+        const previsoes = await fetchPrevisoesPorDia(ponto.lat, ponto.lng, datas);
+        if (Object.keys(previsoes).length === 0) return;
+        const { detectarMudancaClima } = await import('@/lib/weatherPlanning');
+
+        set((current) => {
+          if (!current.resultadoViagem) return {};
+          const dias = current.resultadoViagem.dias.map((dia) => {
+            const nova = previsoes[dia.data];
+            if (!nova) return { ...dia, clima: undefined, sugestaoClima: null };
+            const idsNoDia = new Set(dia.paradasComHorario.map((p) => p.poiId));
+            const sugestao = detectarMudancaClima(
+              dia.paradasComHorario.map((p) => ({
+                poiId: p.poiId,
+                nome: p.nome,
+                categoria: p.categoria,
+                grupo: p.grupo,
+              })),
+              dia.clima,
+              nova,
+              current.pois,
+              idsNoDia,
+            );
+            return sugestao
+              ? { ...dia, sugestaoClima: sugestao }
+              : { ...dia, clima: nova, sugestaoClima: null };
+          });
+          const nextTrip = { ...current.resultadoViagem, dias };
+          return {
+            resultadoViagem: nextTrip,
+            resultadoAlgoritmo: dias[current.diaAtivoIdx] ?? dias[0] ?? null,
+          };
+        });
+      },
+
+      aceitarSugestaoClima: async () => {
+        const state = get();
+        const baseDay = state.resultadoAlgoritmo;
+        const sugestao = baseDay?.sugestaoClima;
+        if (!baseDay || !sugestao) return false;
+
+        let ok = true;
+        if (sugestao.paradaRemoverId && sugestao.paradaSugeridaId) {
+          ok = await editarParadaAtiva({
+            get,
+            set,
+            poiId: sugestao.paradaRemoverId,
+            replacementPoiId: sugestao.paradaSugeridaId,
+          });
+        }
+        set((current) => {
+          if (!current.resultadoViagem) return {};
+          const dias = current.resultadoViagem.dias.map((dia) =>
+            dia.id === baseDay.id
+              ? { ...dia, clima: sugestao.novaPrevisao, sugestaoClima: null }
+              : dia,
+          );
+          return {
+            resultadoViagem: { ...current.resultadoViagem, dias },
+            resultadoAlgoritmo: dias[current.diaAtivoIdx] ?? null,
+          };
+        });
+        return ok;
+      },
+
+      descartarSugestaoClima: () => {
+        set((current) => {
+          if (!current.resultadoViagem || !current.resultadoAlgoritmo) return {};
+          const baseDay = current.resultadoAlgoritmo;
+          const novaPrevisao = baseDay.sugestaoClima?.novaPrevisao ?? baseDay.clima;
+          const dias = current.resultadoViagem.dias.map((dia) =>
+            dia.id === baseDay.id
+              ? { ...dia, clima: novaPrevisao, sugestaoClima: null }
+              : dia,
+          );
+          return {
+            resultadoViagem: { ...current.resultadoViagem, dias },
+            resultadoAlgoritmo: dias[current.diaAtivoIdx] ?? null,
+          };
+        });
+      },
+
       repetirAnimacao: () => {
         const { resultadoAlgoritmo } = get();
         if (!resultadoAlgoritmo || resultadoAlgoritmo.passos.length === 0) return;
@@ -537,9 +648,17 @@ export const useRouteStore = create<RouteState>()(
 
         try {
           const raio = diasPlanejados.length >= 6 ? 13000 : 10000;
+          const targetLat = cidade?.lat ?? pontoBase.lat;
+          const targetLng = cidade?.lng ?? pontoBase.lng;
+          const weatherPromise = fetchPrevisoesPorDia(
+            targetLat,
+            targetLng,
+            diasPlanejados.map((d) => d.data),
+          );
+
           const poiParams = new URLSearchParams({
-            lat: String(cidade?.lat ?? pontoBase.lat),
-            lng: String(cidade?.lng ?? pontoBase.lng),
+            lat: String(targetLat),
+            lng: String(targetLng),
             cidade: nomeCidade,
             radius: String(raio),
             dias: String(diasPlanejados.length),
@@ -548,7 +667,14 @@ export const useRouteStore = create<RouteState>()(
           if (cidade?.estado) poiParams.set('estado', cidade.estado);
           const poiRes = await fetch(`/api/pois?${poiParams.toString()}`);
           if (!poiRes.ok) {
-            throw new Error('Não foi possível consultar os lugares desta região.');
+            let errMsg = 'Não foi possível consultar os lugares desta região.';
+            try {
+              const errBody = (await poiRes.json()) as { error?: string };
+              if (errBody?.error) errMsg = errBody.error;
+            } catch {
+              // mantem mensagem padrao
+            }
+            throw new Error(errMsg);
           }
           const poiData = (await poiRes.json()) as { pois?: POI[]; fonte?: 'osm' | 'mapbox' };
           const pois = poiData.pois ?? [];
@@ -602,13 +728,29 @@ export const useRouteStore = create<RouteState>()(
           });
 
           const { tituloViagem, resumoViagem, curadoPorIA, modeloIA, aviso } = curadoriaResultado;
-          const { otimizarDia, redistribuirParadasPorProximidade } = await import('@/lib/otimizarDia');
-          const diasCurados = redistribuirParadasPorProximidade(curadoriaResultado.diasCurados);
+          const [{ otimizarDia, redistribuirParadasPorProximidade }, { redistribuirDiasPorClima }, { evalOpeningHoursForDay }, previsoesPorDia] =
+            await Promise.all([
+              import('@/lib/otimizarDia'),
+              import('@/lib/weatherPlanning'),
+              import('@/lib/openingHours'),
+              weatherPromise,
+            ]);
+          const diasProximos = redistribuirParadasPorProximidade(curadoriaResultado.diasCurados);
+          const diasCurados = redistribuirDiasPorClima(
+            diasProximos,
+            previsoesPorDia,
+            (poi, dateISO) =>
+              Boolean(
+                poi.openingHoursRaw &&
+                  evalOpeningHoursForDay(poi.openingHoursRaw, dateISO, poi.pais ?? '', poi.estado ?? '').estado === 'fechado',
+              ),
+          );
 
           set({ algoritmoStatus: 'calculando' });
 
           const diasCalculados = await Promise.all(
             diasCurados.map(async (item) => {
+              const previsaoDia = previsoesPorDia[item.plan.data];
               const matrixTravel = await loadMatrixTravel(pontoBase, item.pois, pois);
               const optimized = otimizarDia({
                 pois: item.pois,
@@ -618,6 +760,7 @@ export const useRouteStore = create<RouteState>()(
                 data: item.plan.data,
                 retornaOrigem,
                 deslocamentoMin: matrixTravel,
+                previsaoDia,
               });
               const ordenadas = optimized.map((stop) => ({
                 ...stop,
@@ -649,6 +792,7 @@ export const useRouteStore = create<RouteState>()(
                 curadoPorIA,
                 modeloIA,
                 fontePois: poiData.fonte ?? base.fontePois,
+                ...(previsoesPorDia[item.plan.data] ? { clima: previsoesPorDia[item.plan.data] } : {}),
               });
 
               return enriched;

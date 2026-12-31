@@ -42,6 +42,7 @@ function localApiPlugin(): Plugin {
         '/api/pois': '/api/pois.ts',
         '/api/route': '/api/route.ts',
         '/api/matrix': '/api/matrix.ts',
+        '/api/weather': '/api/weather.ts',
         '/api/curate': '/api/curate.ts',
         '/api/curiosities': '/api/curiosities.ts',
       };
@@ -78,7 +79,7 @@ function localApiPlugin(): Plugin {
             },
           };
 
-          await handler({ method, query, body }, mockRes);
+          await handler({ method, query, body, headers: req.headers }, mockRes);
         } catch (err) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
