@@ -20,3 +20,13 @@ test('Vercel API modules use explicit extensions for relative ESM imports', () =
     }
   }
 });
+
+test('public Vercel Serverless Functions in api/ stay within Hobby plan limit of 12', () => {
+  const publicFunctions = apiFiles.filter(
+    (file) => !file.split(/[\\/]/).some((segment) => segment.startsWith('_')),
+  );
+  assert.ok(
+    publicFunctions.length <= 12,
+    `Expected <= 12 Vercel functions, found ${publicFunctions.length}: ${publicFunctions.join(', ')}`,
+  );
+});

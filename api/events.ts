@@ -1,6 +1,6 @@
-import { ipRateLimit, clientIp } from './lib/ipRateLimit.js';
-import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './lib/nominatimCache.js';
-import { eventsCacheGet, eventsCacheSet } from './lib/eventsCache.js';
+import { ipRateLimit, clientIp } from './_lib/ipRateLimit.js';
+import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './_lib/nominatimCache.js';
+import { eventsCacheGet, eventsCacheSet } from './_lib/eventsCache.js';
 import {
   extractJsonFromGroundedText,
   sanitizeGroundedEvents,

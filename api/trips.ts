@@ -1,4 +1,4 @@
-import { ipRateLimit, clientIp, validateBodySize } from './lib/ipRateLimit.js';
+import { ipRateLimit, clientIp, validateBodySize } from './_lib/ipRateLimit.js';
 import {
   expandCompactPayload,
   toCompactPayload,

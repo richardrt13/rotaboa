@@ -1,4 +1,4 @@
-import { ipRateLimit, clientIp } from './lib/ipRateLimit.js';
+import { ipRateLimit, clientIp } from './_lib/ipRateLimit.js';
 
 interface VercelLikeReq {
   query: Record<string, string | string[] | undefined>;
@@ -364,7 +364,7 @@ Para cada item informe:
   return [];
 }
 
-import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './lib/nominatimCache.js';
+import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './_lib/nominatimCache.js';
 
 async function resolveDestinationRegion(
   lat: number,

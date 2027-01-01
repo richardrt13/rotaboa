@@ -1,4 +1,4 @@
-import { ipRateLimit, clientIp } from './lib/ipRateLimit.js';
+import { ipRateLimit, clientIp } from './_lib/ipRateLimit.js';
 import { OPEN_METEO_HOURLY_VARS, OPEN_METEO_MAX_DAYS } from '../src/lib/weatherConfig.js';
 
 interface VercelLikeReq {
