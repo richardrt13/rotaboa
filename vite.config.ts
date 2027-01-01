@@ -46,6 +46,7 @@ function localApiPlugin(): Plugin {
         '/api/curate': '/api/curate.ts',
         '/api/curiosities': '/api/curiosities.ts',
         '/api/trips': '/api/trips.ts',
+        '/api/events': '/api/events.ts',
       };
 
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next) => {

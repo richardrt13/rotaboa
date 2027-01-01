@@ -78,7 +78,9 @@ export function GlassTabs<T extends string>({
   const frosted = glass !== 'liquid'
   const highlight = highlightClassName ?? (frosted ? 'bg-black/[0.075] dark:bg-black/[0.34]' : 'bg-white dark:bg-neutral-700')
   const vertical = orientation === 'vertical'
-  const corners = /(^|\s)!?rounded-/.test(className) ? '' : vertical ? stacked[size] : 'rounded-full'
+  const isGrid = /(^|\s)!?grid\b/.test(className)
+  const multiRowGrid = isGrid && options.length > 5
+  const corners = /(^|\s)!?rounded-/.test(className) ? '' : vertical || multiRowGrid ? stacked[size] : 'rounded-full'
   return (
     <SegmentedControl<T>
       aria-label={aria['aria-label']}
@@ -89,7 +91,7 @@ export function GlassTabs<T extends string>({
       orientation={orientation}
       name={name}
       data-glass-host=""
-      className={`relative isolate inline-flex ${vertical ? 'flex-col items-stretch' : 'items-center'} gap-1 ${corners} ${frosted ? 'bg-white/70 backdrop-blur-md dark:bg-neutral-800/70' : `bg-black/[0.05] dark:bg-white/[0.08] ${/(^|\s)!?bg-/.test(className) ? '' : COVERED}`} p-1 ${className}`}
+      className={`relative isolate ${isGrid ? 'grid' : `inline-flex ${vertical ? 'flex-col items-stretch' : 'items-center'}`} gap-1 ${corners} ${frosted ? 'bg-white/70 backdrop-blur-md dark:bg-neutral-800/70' : `bg-black/[0.05] dark:bg-white/[0.08] ${/(^|\s)!?bg-/.test(className) ? '' : COVERED}`} p-1 ${className}`}
     >
       {/* The glass layer must be the host's first child. */}
       {frosted && <GlassLayer surface={glass} swell={false} optics={TRACK} />}
@@ -101,7 +103,7 @@ export function GlassTabs<T extends string>({
             key={o.value}
             value={o.value}
             aria-label={o['aria-label']}
-            className={`relative inline-flex cursor-pointer items-center justify-center rounded-full font-semibold whitespace-nowrap transition-colors duration-200 outline-none [[data-glass-moving]_&]:transition-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] [&_svg]:shrink-0 ${sizes[size]} ${
+            className={`relative inline-flex cursor-pointer items-center justify-center rounded-full font-semibold whitespace-nowrap transition-colors duration-200 outline-none [[data-glass-moving]_&]:transition-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] [&_svg]:shrink-0 ${sizes[size]} ${isGrid ? '!px-1.5 min-w-0' : ''} ${
               frosted
                 ? 'text-neutral-900 dark:text-white'
                 : selected

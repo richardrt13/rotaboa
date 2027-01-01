@@ -62,3 +62,21 @@ test('preserves opening_hours, country, state, and address from matched Overpass
   assert.equal(result?.estado, 'Madrid');
   assert.equal(result?.endereco, 'Calle de Ruiz de Alarcón, 23');
 });
+
+test('matches libraries and sports arenas from Overpass', () => {
+  const lib = matchIconWithOverpass(
+    { nome: 'Toronto Reference Library', categoria: 'Biblioteca', grupo: 'atracao' },
+    [{ type: 'way', id: 20, center: { lat: 43.6718, lng: -79.3868, lon: -79.3868 }, tags: { name: 'Toronto Reference Library', amenity: 'library', wikidata: 'Q1' } }],
+    43.6532,
+    -79.3832,
+  );
+  assert.equal(lib?.lat, 43.6718);
+
+  const arena = matchIconWithOverpass(
+    { nome: 'Scotiabank Arena', categoria: 'Estádio / Arena', grupo: 'atracao' },
+    [{ type: 'way', id: 21, center: { lat: 43.6435, lon: -79.3791 }, tags: { name: 'Scotiabank Arena', leisure: 'stadium', wikidata: 'Q2' } }],
+    43.6532,
+    -79.3832,
+  );
+  assert.equal(arena?.lat, 43.6435);
+});

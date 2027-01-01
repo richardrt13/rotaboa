@@ -71,3 +71,24 @@ test('accepts marketplace matching city name when generic title has no extra dis
   );
   assert.equal(result?.place_id, 20);
 });
+
+test('accepts cultural neighbourhood/district icons like Distillery District and Kensington Market', () => {
+  const candidates = [
+    {
+      place_id: 30,
+      lat: '43.6503',
+      lon: '-79.3596',
+      name: 'Distillery District',
+      display_name: 'Distillery District, Toronto, Ontario, Canada',
+      category: 'place',
+      type: 'neighbourhood',
+      address: { city: 'Toronto', state: 'Ontario', country_code: 'ca' },
+    },
+  ];
+  const result = pickBestNominatimIconCandidate(
+    candidates,
+    { nome: 'Distillery District', categoria: 'Bairro histórico', grupo: 'atracao' },
+    'Toronto',
+  );
+  assert.equal(result?.place_id, 30);
+});

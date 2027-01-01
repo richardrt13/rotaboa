@@ -81,7 +81,7 @@ export function criarPoiObrigatorio(
   };
 }
 
-export function garantirLugaresObrigatoriosNosDias<T extends { pois: POI[] }>(
+export function garantirLugaresObrigatoriosNosDias<T extends { plan?: { data: string }; pois: POI[] }>(
   dias: T[],
   obrigatorios: POI[],
 ): T[] {
@@ -93,8 +93,36 @@ export function garantirLugaresObrigatoriosNosDias<T extends { pois: POI[] }>(
     const existingIdx = result.findIndex((dia) => dia.pois.some((p) => p.id === obr.id));
     if (existingIdx >= 0) {
       result[existingIdx].pois = result[existingIdx].pois.map((p) =>
-        p.id === obr.id ? { ...p, obrigatoria: true, iconePrincipal: true, refeicao: p.refeicao ?? obr.refeicao ?? 'nenhuma' } : p,
+        p.id === obr.id
+          ? {
+              ...p,
+              obrigatoria: true,
+              iconePrincipal: true,
+              refeicao: p.refeicao ?? obr.refeicao ?? 'nenhuma',
+              ...(obr.eventoFixo ? { eventoFixo: obr.eventoFixo } : {}),
+            }
+          : p,
       );
+      continue;
+    }
+
+    // Se for um evento com data fixa (ex.: jogo da NBA), encaixa exatamente no dia correspondente
+    if (obr.eventoFixo?.data) {
+      const exactDayIdx = result.findIndex((dia) => dia.plan?.data === obr.eventoFixo?.data);
+      if (exactDayIdx >= 0) {
+        const targetDay = result[exactDayIdx];
+        if (targetDay.pois.length < MAX_PARADAS_DIA) {
+          targetDay.pois.push(marcado);
+        } else {
+          const replaceIdx = targetDay.pois.findIndex(
+            (p) => !p.obrigatoria && !p.eventoFixo && p.refeicao !== 'almoco' && p.refeicao !== 'jantar',
+          );
+          if (replaceIdx >= 0) targetDay.pois[replaceIdx] = marcado;
+          else targetDay.pois.push(marcado);
+        }
+        continue;
+      }
+      // Se a data do evento não está dentro da viagem, não força em outro dia
       continue;
     }
 
@@ -123,7 +151,7 @@ export function garantirLugaresObrigatoriosNosDias<T extends { pois: POI[] }>(
     if (targetDay.pois.length < MAX_PARADAS_DIA) {
       targetDay.pois.push(marcado);
     } else {
-      const replaceIdx = targetDay.pois.findIndex((p) => !p.obrigatoria && p.refeicao !== 'almoco' && p.refeicao !== 'jantar');
+      const replaceIdx = targetDay.pois.findIndex((p) => !p.obrigatoria && !p.eventoFixo && p.refeicao !== 'almoco' && p.refeicao !== 'jantar');
       if (replaceIdx >= 0) {
         targetDay.pois[replaceIdx] = marcado;
       } else {

@@ -43,6 +43,16 @@ export interface DiaPlanejado {
   orcamentoMin: number;
 }
 
+export interface EventoFixo {
+  data: string; // YYYY-MM-DD
+  inicioMin: number; // minutos desde 00:00 no fuso local do destino
+  duracaoMin: number;
+  tipo: 'esporte' | 'show' | 'teatro' | 'evento';
+  liga?: string;
+  arena?: string;
+  url?: string;
+}
+
 export interface POI {
   id: string;
   nome: string;
@@ -71,6 +81,7 @@ export interface POI {
   conferirHorarioFeriado?: boolean;
   inicioSugeridoMin?: number;
   obrigatoria?: boolean;
+  eventoFixo?: EventoFixo;
 }
 
 export interface PassoAnimacao {
@@ -112,6 +123,7 @@ export interface ParadaComHorario {
   estado?: string;
   horarioDesconhecido?: boolean;
   obrigatoria?: boolean;
+  eventoFixo?: EventoFixo;
 }
 
 export interface TrechoRota {

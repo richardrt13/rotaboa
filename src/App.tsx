@@ -1,11 +1,11 @@
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Bike,
-  CalendarPlus,
   Car,
   Check,
   Clock,
   CloudRain,
+  FileDown,
   Footprints,
   LocateFixed,
   MapPin,
@@ -28,7 +28,7 @@ import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { LocationField } from '@/components/LocationField';
-import { buildTripDays } from '@/lib/tripDays';
+import { buildTripDays, resolveDestinationMinDate } from '@/lib/tripDays';
 import {
   MAX_PARADAS_DIA,
   alternativasProximas,
@@ -44,7 +44,7 @@ import {
   type DecodedShareState,
   type ShareableRouteState,
 } from '@/lib/routeShare';
-import { buildTripIcs, downloadIcsFile } from '@/lib/icsExport';
+import { buildTripPdfHtml, openTripPdfPrint } from '@/lib/pdfExport';
 import { horaTerminoRota } from '@/lib/routeSummary';
 import { OPEN_METEO_ATTRIBUTION_TEXT, OPEN_METEO_ATTRIBUTION_URL } from '@/lib/weatherConfig';
 import {
@@ -136,7 +136,7 @@ export default function App() {
   const [novoLugarRefeicao, setNovoLugarRefeicao] = useState<'nenhuma' | 'almoco' | 'cafe' | 'jantar'>('nenhuma');
   const [novoLugarDuracao, setNovoLugarDuracao] = useState<number>(60);
   const [statusCompartilhar, setStatusCompartilhar] = useState<string | null>(null);
-  const [statusCalendario, setStatusCalendario] = useState<string | null>(null);
+  const [statusPdf, setStatusPdf] = useState<string | null>(null);
   const [atualizandoClima, setAtualizandoClima] = useState(false);
   const conteudoPainelRef = useRef<HTMLDivElement>(null);
   const shareLoadedRef = useRef(false);
@@ -187,9 +187,28 @@ export default function App() {
     algoritmoStatus === 'curando_ia' ||
     algoritmoStatus === 'calculando';
 
+  const minDataHoje = useMemo(
+    () => resolveDestinationMinDate(cidade ?? origem),
+    [cidade, origem],
+  );
+
+  const estenderNoiteParaDatas = useMemo(
+    () =>
+      new Set(
+        lugaresObrigatorios
+          .filter((p) => p.eventoFixo && p.eventoFixo.inicioMin + p.eventoFixo.duracaoMin > 20 * 60 + 30)
+          .map((p) => p.eventoFixo!.data),
+      ),
+    [lugaresObrigatorios],
+  );
+
   const previsaoEstadia = useMemo(
-    () => buildTripDays(dataChegada, horaChegada, dataPartida, horaPartida),
-    [dataChegada, horaChegada, dataPartida, horaPartida],
+    () =>
+      buildTripDays(dataChegada, horaChegada, dataPartida, horaPartida, {
+        minDateISO: minDataHoje,
+        estenderNoiteParaDatas,
+      }),
+    [dataChegada, horaChegada, dataPartida, horaPartida, minDataHoje, estenderNoiteParaDatas],
   );
 
   useEffect(() => {
@@ -308,7 +327,7 @@ export default function App() {
     setAdicionandoAberto(false);
     setAdicionandoErro(null);
     setStatusCompartilhar(null);
-    setStatusCalendario(null);
+    setStatusPdf(null);
   };
 
   const onCompartilhar = async () => {
@@ -365,20 +384,22 @@ export default function App() {
     }
   };
 
-  const onExportarCalendario = () => {
+  const onBaixarPdf = () => {
     if (!resultadoViagem) return;
     try {
-      const result = buildTripIcs({
+      const result = buildTripPdfHtml({
         viagem: resultadoViagem,
         cidade,
         origem,
+        dataChegada,
+        dataPartida,
       });
-      downloadIcsFile(result);
-      setStatusCalendario(`Exportado (${result.timeZone})`);
-      window.setTimeout(() => setStatusCalendario(null), 4000);
+      openTripPdfPrint(result);
+      setStatusPdf('PDF pronto — escolha "Salvar como PDF" na janela.');
+      window.setTimeout(() => setStatusPdf(null), 4500);
     } catch {
-      setStatusCalendario('Não foi possível exportar o arquivo .ics.');
-      window.setTimeout(() => setStatusCalendario(null), 4000);
+      setStatusPdf('Não foi possível preparar o PDF.');
+      window.setTimeout(() => setStatusPdf(null), 4000);
     }
   };
 
@@ -647,6 +668,7 @@ export default function App() {
                         id={arrDateId}
                         type="date"
                         value={dataChegada}
+                        min={minDataHoje}
                         onChange={(e) => setDataChegada(e.target.value)}
                         className="rb-field-pill"
                       />
@@ -675,7 +697,7 @@ export default function App() {
                         type="date"
                         value={dataPartida}
                         onChange={(e) => setDataPartida(e.target.value)}
-                        min={dataChegada}
+                        min={dataChegada >= minDataHoje ? dataChegada : minDataHoje}
                         className="rb-field-pill"
                       />
                     </div>
@@ -714,7 +736,7 @@ export default function App() {
                       size="md"
                       value={preferencia}
                       onValueChange={(next) => setPreferencia(next ?? '')}
-                      placeholder="Ex: arquitetura, cafés, ritmo leve"
+                      placeholder="Ex: NBA, bibliotecas, parques, arquitetura"
                       clearable
                       clearLabel="Limpar"
                       className="w-full min-w-0"
@@ -829,12 +851,12 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={onExportarCalendario}
-                        aria-label="Exportar roteiro para calendário (.ics)"
+                        onClick={onBaixarPdf}
+                        aria-label="Baixar roteiro em PDF"
                         className="inline-flex items-center gap-1.5 rounded-full bg-white/72 px-3 py-1 text-[11px] font-medium text-zinc-800 ring-1 ring-zinc-900/10 hover:bg-white/95 transition-colors"
                       >
-                        <CalendarPlus className="size-3" />
-                        Calendário (.ics)
+                        <FileDown className="size-3" />
+                        Baixar PDF
                       </button>
                     </div>
                     {statusCompartilhar &&
@@ -842,8 +864,8 @@ export default function App() {
                       statusCompartilhar !== 'Link curto copiado!' && (
                         <p className="text-[10px] text-zinc-700" role="status">{statusCompartilhar}</p>
                       )}
-                    {statusCalendario && (
-                      <p className="text-[10px] text-zinc-700" role="status">{statusCalendario}</p>
+                    {statusPdf && (
+                      <p className="text-[10px] text-zinc-700" role="status">{statusPdf}</p>
                     )}
                     {rotaCompartilhadaAtiva && (
                       <p className="text-[10px] text-zinc-600" role="status">
@@ -1024,11 +1046,15 @@ export default function App() {
                                   <span className="text-[13px] font-medium text-zinc-900 line-clamp-2">
                                     {parada.nome}
                                   </span>
-                                  {parada.obrigatoria && (
+                                  {parada.eventoFixo ? (
+                                    <span className="shrink-0 rounded-full bg-zinc-900 px-2 py-0.5 text-[9px] font-medium text-zinc-50">
+                                      Horário fixo
+                                    </span>
+                                  ) : parada.obrigatoria ? (
                                     <span className="shrink-0 rounded-full bg-zinc-900/8 px-2 py-0.5 text-[9px] font-medium text-zinc-700 ring-1 ring-zinc-900/10">
                                       Obrigatória
                                     </span>
-                                  )}
+                                  ) : null}
                                 </div>
                                 <div className="text-[11px] text-zinc-600 mt-0.5">
                                   {parada.isHiddenGem
@@ -1047,12 +1073,25 @@ export default function App() {
                                     {parada.motivo}
                                   </p>
                                 )}
-                                <div className="inline-flex items-center gap-1 text-[10px] text-zinc-600 mt-1">
-                                  <Clock className="size-3 text-zinc-500" />
-                                  <span>
-                                    {parada.chegadaFormatada} até {parada.saidaFormatada} (
-                                    {parada.tempoVisitaMin} min)
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-600 mt-1">
+                                  <span className="inline-flex items-center gap-1">
+                                    <Clock className="size-3 text-zinc-500" />
+                                    <span>
+                                      {parada.chegadaFormatada} até {parada.saidaFormatada} (
+                                      {parada.tempoVisitaMin} min)
+                                    </span>
                                   </span>
+                                  {parada.eventoFixo?.url && (
+                                    <a
+                                      href={parada.eventoFixo.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="underline text-zinc-700 hover:text-zinc-950"
+                                    >
+                                      Ver fonte
+                                    </a>
+                                  )}
                                 </div>
                               </div>
                             </button>

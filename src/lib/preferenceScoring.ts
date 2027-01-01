@@ -68,6 +68,30 @@ const TEMA_REGRAS: TemaRegra[] = [
     match: (p) => Boolean(p.potencialJoia),
     bonus: 5,
   },
+  {
+    tema: 'esportes',
+    queryRe: /\b(esport|sport|nba|nhl|mlb|mls|nfl|futebol|soccer|basquete|basketball|hockey|hoquei|baseball|beisebol|estadio|stadium|arena|jogo|jogos|partida)/i,
+    match: (_p, t) => /estadio|stadium|arena|esport|sport|hockey|nba|nhl|mlb|futebol|hall of fame/.test(t),
+    bonus: 7,
+  },
+  {
+    tema: 'bibliotecas_livros',
+    queryRe: /\b(bibliotec|library|libraries|livrar|livro|book|leitura)/i,
+    match: (_p, t) => /bibliotec|library|livro|book/.test(t),
+    bonus: 7,
+  },
+  {
+    tema: 'teatro_musica',
+    queryRe: /\b(teatro|theatre|theater|show|concert|opera|musica|music|jazz|espetacul|palco)/i,
+    match: (_p, t) => /teatro|theatre|theater|arts_centre|music|concert|opera|cultura|hall/.test(t),
+    bonus: 6,
+  },
+  {
+    tema: 'bairros_cultura',
+    queryRe: /\b(bairro|distrit|street art|grafite|graffiti|caminhada urbana|boemio|descolad)/i,
+    match: (_p, t) => /bairro|distrit|district|market|alley|chinatown|quarter/.test(t),
+    bonus: 5,
+  },
 ];
 
 function normalizeText(raw: string): string {

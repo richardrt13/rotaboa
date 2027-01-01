@@ -19,3 +19,15 @@ test('extracts preference themes and boosts matching POIs with bounded bonus', (
   assert.equal(calcularBonusPreferencia(praia, pref), 0);
   assert.equal(calcularBonusPreferencia(museu, ''), 0);
 });
+
+test('extracts sports (NBA/NHL/MLB/futebol), library, and theatre preferences', () => {
+  const pref = 'jogos da NBA, hockey, baseball e bibliotecas';
+  const temas = extrairTemasPreferencia(pref);
+  assert.ok(temas.includes('esportes'));
+  assert.ok(temas.includes('bibliotecas_livros'));
+
+  const arena = { nome: 'Scotiabank Arena', categoria: 'Estádio / Arena', subtipo: 'estadio', grupo: 'atracao' };
+  const lib = { nome: 'Toronto Reference Library', categoria: 'Biblioteca', subtipo: 'biblioteca', grupo: 'atracao' };
+  assert.ok(calcularBonusPreferencia(arena, pref) >= 7);
+  assert.ok(calcularBonusPreferencia(lib, pref) >= 7);
+});
