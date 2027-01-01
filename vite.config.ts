@@ -1,3 +1,4 @@
+import fs from 'fs';
 import path from 'path';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { defineConfig, loadEnv, type Plugin, type ViteDevServer } from 'vite';
@@ -52,6 +53,26 @@ function localApiPlugin(): Plugin {
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next) => {
         if (!req.url) return next();
         const url = new URL(req.url, 'http://localhost');
+
+        // Serve o worker ESM do MapLibre v6 sem injeção de `/@vite/client` em dev
+        // (mantém `?url` passando pelo Vite para retornar `export default "/node_modules/..."`)
+        if (
+          url.pathname === '/node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs' &&
+          !url.searchParams.has('url')
+        ) {
+          const workerPath = path.resolve(
+            __dirname,
+            'node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs',
+          );
+          if (fs.existsSync(workerPath)) {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
+            fs.createReadStream(workerPath).pipe(res);
+            return;
+          }
+        }
+
         const modulePath = routes[url.pathname];
         if (!modulePath) return next();
 

@@ -258,11 +258,19 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
         ? [initialState.cidade.lng, initialState.cidade.lat]
         : [-46.6333, -23.5505];
 
+    const initialZoom = initialState.origem
+      ? 13.5
+      : initialState.cidade
+        ? initialState.cidade.escopo === 'estado'
+          ? 5.5
+          : 12.2
+        : 11.5;
+
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: DEFAULT_MAP_STYLE,
       center: initialCenter,
-      zoom: initialState.origem ? 13.5 : initialState.cidade ? 12.2 : 11.5,
+      zoom: initialZoom,
       attributionControl: {
         compact: true,
       },
@@ -295,10 +303,44 @@ export function MapCanvas({ panelOpen }: { panelOpen: boolean }) {
     };
   }, []);
 
-  // Move para a cidade selecionada quando ainda não há rota ativa
+  // Move para a cidade ou estado selecionado quando ainda não há rota ativa
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !cidade || resultadoAlgoritmo) return;
+
+    if (cidade.escopo === 'estado') {
+      const bbox = cidade.bbox;
+      if (
+        Array.isArray(bbox) &&
+        bbox.length === 4 &&
+        bbox.every((v) => Number.isFinite(v)) &&
+        bbox[2] > bbox[0] &&
+        bbox[3] > bbox[1] &&
+        bbox[2] - bbox[0] <= 180
+      ) {
+        map.fitBounds(
+          [
+            [bbox[0], bbox[1]],
+            [bbox[2], bbox[3]],
+          ],
+          {
+            padding: mapPadding(),
+            maxZoom: 7.5,
+            duration: 900,
+          },
+        );
+        return;
+      }
+
+      map.flyTo({
+        center: [cidade.lng, cidade.lat],
+        zoom: 5.5,
+        duration: 900,
+        padding: mapPadding(),
+      });
+      return;
+    }
+
     map.flyTo({
       center: [cidade.lng, cidade.lat],
       zoom: 12.5,

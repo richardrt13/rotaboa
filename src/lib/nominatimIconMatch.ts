@@ -67,11 +67,22 @@ function norm(raw: string | undefined): string {
     .trim();
 }
 
-export function candidateMatchesCity(candidate: NominatimCandidate, cidade: string): boolean {
+export function candidateMatchesCity(
+  candidate: NominatimCandidate,
+  cidade: string,
+  escopo: 'cidade' | 'estado' = 'cidade',
+): boolean {
   const target = norm(cidade);
   if (!target) return true;
   const addr = candidate.address;
   if (!addr) return true;
+  if (escopo === 'estado') {
+    const regionFields = [addr.state, addr.region, candidate.display_name]
+      .map(norm)
+      .filter(Boolean);
+    if (regionFields.length === 0) return true;
+    return regionFields.some((r) => r === target || r.includes(target) || target.includes(r));
+  }
   const cityFields = [addr.city, addr.town, addr.municipality, addr.village]
     .map(norm)
     .filter(Boolean);
@@ -132,9 +143,10 @@ export function pickBestNominatimIconCandidate(
   candidates: NominatimCandidate[],
   seed: { nome: string; categoria: string; grupo: 'atracao' | 'gastronomia' },
   cidade: string,
+  escopo: 'cidade' | 'estado' = 'cidade',
 ): NominatimCandidate | null {
   for (const cand of candidates) {
-    if (!candidateMatchesCity(cand, cidade)) continue;
+    if (!candidateMatchesCity(cand, cidade, escopo)) continue;
     if (!candidateHasValidType(cand, seed.categoria, seed.grupo, seed.nome)) continue;
     if (!candidateMatchesSeedName(cand, seed.nome, cidade)) continue;
     return cand;

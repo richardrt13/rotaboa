@@ -97,7 +97,7 @@ interface CompactDay {
 
 interface CompactPayload {
   v: 1;
-  c?: { n: string; nc: string; la: number; ln: number; p?: string; e?: string };
+  c?: { n: string; nc: string; la: number; ln: number; p?: string; e?: string; s?: 'e' };
   o?: { n: string; la: number; ln: number };
   dc: string;
   hc: string;
@@ -181,6 +181,7 @@ export function toCompactPayload(state: ShareableRouteState): CompactPayload {
             ln: roundCoord(state.cidade.lng),
             ...(state.cidade.pais ? { p: state.cidade.pais } : {}),
             ...(state.cidade.estado ? { e: state.cidade.estado } : {}),
+            ...(state.cidade.escopo === 'estado' ? { s: 'e' as const } : {}),
           },
         }
       : {}),
@@ -378,6 +379,7 @@ function expandPayload(raw: unknown): DecodedShareState | null {
           lng: raw.c.ln,
           ...(typeof raw.c.p === 'string' ? { pais: raw.c.p } : {}),
           ...(typeof raw.c.e === 'string' ? { estado: raw.c.e } : {}),
+          ...(raw.c.s === 'e' ? { escopo: 'estado' as const } : {}),
         }
       : null;
 

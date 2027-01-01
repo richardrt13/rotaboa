@@ -125,32 +125,35 @@ async function geocodeVenue(
   cidade: string,
   centerLat: number,
   centerLng: number,
+  escopo: 'cidade' | 'estado' = 'cidade',
 ): Promise<{ lat: number; lng: number; endereco: string } | null> {
-  const cacheKey = `ev-venue-v1|${normKey(local)}|${normKey(cidade)}`;
+  const maxDistM = escopo === 'estado' ? 450000 : 45000;
+  const cacheKey = `ev-venue-v2|${escopo}|${normKey(local)}|${normKey(cidade)}`;
   const cached = nominatimCacheGet(cacheKey);
   if (cached) {
-    if (haversineM(centerLat, centerLng, cached.lat, cached.lon) > 45000) return null;
+    if (haversineM(centerLat, centerLng, cached.lat, cached.lon) > maxDistM) return null;
     const endereco = (cached.display_name ?? '').split(',').map((s) => s.trim()).slice(0, 3).join(', ');
     return { lat: cached.lat, lng: cached.lon, endereco: endereco || local };
   }
-
-  const latDelta = 0.45;
-  const lngDelta = 0.55;
-  const viewbox = [
-    (centerLng - lngDelta).toFixed(4),
-    (centerLat + latDelta).toFixed(4),
-    (centerLng + lngDelta).toFixed(4),
-    (centerLat - latDelta).toFixed(4),
-  ].join(',');
 
   const params = new URLSearchParams({
     q: `${local}, ${cidade}`,
     format: 'jsonv2',
     limit: '3',
-    viewbox,
-    bounded: '1',
     addressdetails: '1',
   });
+  if (escopo === 'cidade') {
+    const latDelta = 0.45;
+    const lngDelta = 0.55;
+    const viewbox = [
+      (centerLng - lngDelta).toFixed(4),
+      (centerLat + latDelta).toFixed(4),
+      (centerLng + lngDelta).toFixed(4),
+      (centerLat - latDelta).toFixed(4),
+    ].join(',');
+    params.set('viewbox', viewbox);
+    params.set('bounded', '1');
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
@@ -172,7 +175,7 @@ async function geocodeVenue(
     const lat = Number(first.lat);
     const lng = Number(first.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    if (haversineM(centerLat, centerLng, lat, lng) > 45000) return null;
+    if (haversineM(centerLat, centerLng, lat, lng) > maxDistM) return null;
 
     nominatimCacheSet(cacheKey, {
       lat,
@@ -228,6 +231,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const dataInicio = getParam(req, 'inicio')?.trim() ?? '';
   const dataFim = getParam(req, 'fim')?.trim() ?? '';
   const pais = getParam(req, 'pais')?.trim() ?? '';
+  const escopo: 'cidade' | 'estado' = getParam(req, 'escopo') === 'estado' ? 'estado' : 'cidade';
   const lat = Number(getParam(req, 'lat'));
   const lng = Number(getParam(req, 'lng'));
 
@@ -343,7 +347,7 @@ ${JSON.stringify(snippets.slice(0, 12))}`;
 
   const eventos: EventoDescoberto[] = [];
   for (const ev of sanitized) {
-    const geo = await geocodeVenue(ev.local, cidade, lat, lng);
+    const geo = await geocodeVenue(ev.local, cidade, lat, lng, escopo);
     if (!geo) continue;
     const safeSlug = normKey(`${ev.data}-${ev.nome}`).replace(/\s+/g, '-').slice(0, 40);
     const matchingSource = fontes.find((f) => f.url === ev.url) ?? fontes[0];

@@ -1,6 +1,7 @@
 import {
   buildOrsLayersParam,
   mapOrsFeatureToSuggestion,
+  mergeRegionSuggestions,
   type OrsGeocodeFeature,
 } from '../src/lib/orsHelpers.js';
 import { filtrarSugestoesRelevantes } from '../src/lib/searchTerms.js';
@@ -64,8 +65,9 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   const endpoint = isAutocomplete ? 'autocomplete' : 'search';
-  const fetchPelias = async (ep: 'autocomplete' | 'search') => {
-    const url = `https://api.heigit.org/pelias/v1/${ep}?${params.toString()}`;
+  const fetchPelias = async (ep: 'autocomplete' | 'search', overrideParams?: URLSearchParams) => {
+    const queryParams = overrideParams ?? params;
+    const url = `https://api.heigit.org/pelias/v1/${ep}?${queryParams.toString()}`;
     const response = await fetch(url, {
       headers: { Accept: 'application/json' },
     });
@@ -76,8 +78,26 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
     return { ok: true as const, status: 200, features: data.features ?? [] };
   };
 
+  const includesRegion = !isAutocomplete && Boolean(layers?.split(',').includes('region'));
+
   try {
-    let result = await fetchPelias(endpoint);
+    const regionPromise = includesRegion
+      ? (() => {
+          const regionParams = new URLSearchParams(params);
+          regionParams.set('layers', 'region');
+          regionParams.set('size', '3');
+          return fetchPelias('search', regionParams).catch(() => ({
+            ok: false as const,
+            status: 500,
+            features: [] as OrsGeocodeFeature[],
+          }));
+        })()
+      : null;
+
+    const [result, regionResult] = await Promise.all([
+      fetchPelias(endpoint),
+      regionPromise ?? Promise.resolve(null),
+    ]);
     if (!result.ok) {
       return res.status(result.status).json({ error: 'Falha ao consultar OpenRouteService Geocoding' });
     }
@@ -85,6 +105,14 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
     let mapeadas = result.features
       .map(mapOrsFeatureToSuggestion)
       .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+    if (regionResult?.ok && regionResult.features.length > 0) {
+      const regioes = regionResult.features
+        .map(mapOrsFeatureToSuggestion)
+        .filter((s): s is NonNullable<typeof s> => Boolean(s));
+      mapeadas = mergeRegionSuggestions(mapeadas, regioes, 7);
+    }
+
     let sugestoes = isAutocomplete ? filtrarSugestoesRelevantes(q, mapeadas) : mapeadas;
 
     // Fallback: Pelias /autocomplete falha quando o número da porta não está indexado;

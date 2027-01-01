@@ -92,8 +92,14 @@ export function porDoSolMinutos(data: string, lat: number, lng: number, timeZone
   return utcMinutesToTimeZoneMinutes(year, month, day, utcHours, tz, Math.round(lng / 15));
 }
 
-export function redistribuirParadasPorProximidade<T extends { plan: { data: string }; pois: POI[] }>(dias: T[]): T[] {
+export function redistribuirParadasPorProximidade<T extends { plan: { data: string }; pois: POI[] }>(
+  dias: T[],
+  options?: { minParadasOrigem?: number; escopo?: 'cidade' | 'estado' },
+): T[] {
   if (dias.length < 2) return dias;
+  // Em roteiro estadual (road trip), cada dia representa um polo/região distinta; não drena paradas entre dias.
+  if (options?.escopo === 'estado') return dias.map((dia) => ({ ...dia, pois: [...dia.pois] }));
+  const minParadasOrigem = Math.max(0, options?.minParadasOrigem ?? 0);
   const result = dias.map((dia) => ({ ...dia, pois: [...dia.pois] }));
   const distance = (a: POI, b: POI) => {
     const rad = (n: number) => n * Math.PI / 180;
@@ -102,12 +108,12 @@ export function redistribuirParadasPorProximidade<T extends { plan: { data: stri
     return 6371000 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
   };
   for (let dayIdx = 0; dayIdx < result.length; dayIdx++) {
-    const day = result[dayIdx];
-    for (const poi of [...day.pois]) {
+    for (const poi of [...result[dayIdx].pois]) {
+      if (result[dayIdx].pois.length <= minParadasOrigem) break;
       if (poi.eventoFixo) continue;
-      const closePeers = day.pois.filter((other) => other.id !== poi.id && distance(other, poi) <= 3000);
+      const closePeers = result[dayIdx].pois.filter((other) => other.id !== poi.id && distance(other, poi) <= 3000);
       if (closePeers.length) continue;
-      const options = result.flatMap((target, targetIdx) => {
+      const optionsTarget = result.flatMap((target, targetIdx) => {
         if (targetIdx === dayIdx || target.pois.length < 2 || target.pois.length >= 8) return [];
         const center = target.pois.length ? {
           lat: target.pois.reduce((sum, p) => sum + p.lat, 0) / target.pois.length,
@@ -120,9 +126,9 @@ export function redistribuirParadasPorProximidade<T extends { plan: { data: stri
         if (opening?.estado === 'fechado') return [];
         return [{ targetIdx, meters }];
       }).sort((a, b) => a.meters - b.meters);
-      if (options.length) {
+      if (optionsTarget.length) {
         result[dayIdx].pois = result[dayIdx].pois.filter((item) => item.id !== poi.id);
-        result[options[0].targetIdx].pois.push(poi);
+        result[optionsTarget[0].targetIdx].pois.push(poi);
       }
     }
   }
@@ -273,7 +279,11 @@ export function otimizarDia(options: OpcoesOtimizacao): ParadaOtimizada[] {
   });
 
   const baseSelected = priorizarObrigatorias(
-    options.pois.filter((p) => !isImpossibleFixedEvent(p)),
+    options.pois
+      .filter((p) => !isImpossibleFixedEvent(p))
+      // Remove paradas individualmente inviáveis neste dia (fechadas, fora da janela,
+      // pôr do sol ou deslocamento impossível) para que um único ícone inviável não zere o dia todo.
+      .filter((p) => calcularOrdem([p], options) !== null),
     8,
   );
 
@@ -343,6 +353,7 @@ export function otimizarDia(options: OpcoesOtimizacao): ParadaOtimizada[] {
         const travelOut = options.deslocamentoMin(candidate, next);
         const extraDesloc = travelIn + travelOut - baseTravel;
         if (!candidate.iconePrincipal && extraDesloc > 25) continue;
+        if (candidate.iconePrincipal && extraDesloc > 75) continue;
         const start = previousEnd + travelIn;
         const end = start + candidate.tempoVisitaMin + travelOut;
         if (end > next.inicioMin || violaPorDoSol(candidate, start, start + candidate.tempoVisitaMin, options.data)) continue;
