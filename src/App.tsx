@@ -28,6 +28,7 @@ import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { LocationField } from '@/components/LocationField';
+import { DateRangePicker } from '@/components/DateRangePicker';
 import { buildTripDays, resolveDestinationMinDate } from '@/lib/tripDays';
 import {
   MAX_PARADAS_DIA,
@@ -72,10 +73,6 @@ function formatarDuracao(min: number): string {
 
 export default function App() {
   const prefId = useId();
-  const arrDateId = useId();
-  const arrTimeId = useId();
-  const depDateId = useId();
-  const depTimeId = useId();
 
   const {
     cidade,
@@ -229,17 +226,32 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [processando]);
 
-  const temBaseParaCalcular = Boolean((origem || cidade) && !previsaoEstadia.erro);
+  const temBaseParaCalcular = Boolean(
+    (origem || cidade) && dataChegada && dataPartida && !previsaoEstadia.erro,
+  );
+  const temDadosParaLimpar = Boolean(
+    resultadoViagem ||
+      cidade ||
+      origem ||
+      dataChegada ||
+      dataPartida ||
+      preferencia.trim() ||
+      lugaresObrigatorios.length > 0,
+  );
 
   const onSelecionarCidade = (s: SugestaoLugar) => {
     const [lng, lat] = s.coordenadas;
+    const escopo: 'cidade' | 'estado' =
+      s.tipoRaw === 'region' || s.tipoRaw === 'macroregion' ? 'estado' : 'cidade';
     setCidade({
       nome: s.titulo,
       nomeCompleto: s.nome,
       lat,
       lng,
       pais: s.pais,
-      estado: s.estado,
+      estado: s.estado || (escopo === 'estado' ? s.titulo : undefined),
+      escopo,
+      bbox: s.bbox,
     });
   };
 
@@ -568,11 +580,11 @@ export default function App() {
                 Planeje sua viagem
               </h1>
               <div className="flex items-center gap-1.5 shrink-0">
-                {resultadoViagem && (
+                {temDadosParaLimpar && (
                   <GlassButton
                     size="sm"
                     onClick={onReiniciar}
-                    aria-label="Limpar roteiros atuais"
+                    aria-label="Limpar roteiro, datas e lugares"
                     icon={<RotateCcw className="size-3.5" />}
                     iconPosition="start"
                   >
@@ -624,14 +636,19 @@ export default function App() {
               {abaPainel === 'planejar' ? (
                 <div className="space-y-2.5 min-w-0">
                   <LocationField
-                    label="Cidade de destino"
+                    label="Cidade ou estado de destino"
                     value={cidade?.nomeCompleto ?? ''}
-                    placeholder="Ex: Curitiba, Lisboa, São Paulo"
-                    types="place"
+                    placeholder="Ex: Curitiba, Minas Gerais, Califórnia, Québec"
+                    types="place,region"
                     startIcon={<MapPin className="size-3.5" />}
                     onSelect={onSelecionarCidade}
                     onClear={() => setCidade(null)}
                   />
+                  {cidade?.escopo === 'estado' && (
+                    <p className="text-[11px] text-zinc-600">
+                      Roteiro estadual: explora os principais polos e regiões de {cidade.nome}.
+                    </p>
+                  )}
 
                   <LocationField
                     label="Hospedagem ou ponto de partida"
@@ -658,72 +675,36 @@ export default function App() {
 
                   {gpsErro && <p className="text-[11px] text-zinc-700">{gpsErro}</p>}
 
-                  {/* Chegada e partida com horários */}
-                  <div className="grid grid-cols-[1.35fr_0.9fr] gap-2 min-w-0">
-                    <div className="space-y-1 min-w-0">
-                      <label htmlFor={arrDateId} className="block text-xs font-medium text-zinc-700">
-                        Data de chegada
-                      </label>
-                      <input
-                        id={arrDateId}
-                        type="date"
-                        value={dataChegada}
-                        min={minDataHoje}
-                        onChange={(e) => setDataChegada(e.target.value)}
-                        className="rb-field-pill"
-                      />
-                    </div>
-                    <div className="space-y-1 min-w-0">
-                      <label htmlFor={arrTimeId} className="block text-xs font-medium text-zinc-700">
-                        Hora
-                      </label>
-                      <input
-                        id={arrTimeId}
-                        type="time"
-                        value={horaChegada}
-                        onChange={(e) => setHoraChegada(e.target.value)}
-                        className="rb-field-pill"
-                      />
-                    </div>
-                  </div>
+                  {/* Seletor de intervalo padrão Google Flights / Airbnb */}
+                  <DateRangePicker
+                    startDate={dataChegada}
+                    endDate={dataPartida}
+                    startTime={horaChegada}
+                    endTime={horaPartida}
+                    minDateISO={minDataHoje}
+                    onChangeRange={(start, end) => {
+                      setDataChegada(start);
+                      setDataPartida(end);
+                    }}
+                    onChangeStartTime={setHoraChegada}
+                    onChangeEndTime={setHoraPartida}
+                  />
 
-                  <div className="grid grid-cols-[1.35fr_0.9fr] gap-2 min-w-0">
-                    <div className="space-y-1 min-w-0">
-                      <label htmlFor={depDateId} className="block text-xs font-medium text-zinc-700">
-                        Data de partida
-                      </label>
-                      <input
-                        id={depDateId}
-                        type="date"
-                        value={dataPartida}
-                        onChange={(e) => setDataPartida(e.target.value)}
-                        min={dataChegada >= minDataHoje ? dataChegada : minDataHoje}
-                        className="rb-field-pill"
-                      />
-                    </div>
-                    <div className="space-y-1 min-w-0">
-                      <label htmlFor={depTimeId} className="block text-xs font-medium text-zinc-700">
-                        Hora
-                      </label>
-                      <input
-                        id={depTimeId}
-                        type="time"
-                        value={horaPartida}
-                        onChange={(e) => setHoraPartida(e.target.value)}
-                        className="rb-field-pill"
-                      />
-                    </div>
-                  </div>
-
-                  {previsaoEstadia.erro ? (
+                  {!dataChegada || !dataPartida ? (
+                    <p className="text-[11px] text-zinc-600">
+                      Escolha as datas de chegada e partida no calendário acima.
+                    </p>
+                  ) : previsaoEstadia.erro ? (
                     <p className="text-[11px] text-zinc-800">{previsaoEstadia.erro}</p>
                   ) : (
                     <p className="text-[11px] text-zinc-600">
                       {previsaoEstadia.dias.length}{' '}
                       {previsaoEstadia.dias.length === 1 ? 'dia de roteiro' : 'dias de roteiro'}
-                      {previsaoEstadia.dias.length >= 3
-                        ? ', combinando ícones e joias menos óbvias.'
-                        : ', focado nos principais ícones da cidade.'}
+                      {cidade?.escopo === 'estado'
+                        ? `, conectando os destaques de ${cidade.nome}.`
+                        : previsaoEstadia.dias.length >= 3
+                          ? ', combinando ícones e joias menos óbvias.'
+                          : ', focado nos principais ícones da cidade.'}
                     </p>
                   )}
 
@@ -806,8 +787,10 @@ export default function App() {
                     </GlassActionButton>
                     {!temBaseParaCalcular && (
                       <p className="text-[11px] text-zinc-700">
-                        {previsaoEstadia.erro ??
-                          'Informe uma cidade ou use sua localização atual para habilitar.'}
+                        {!dataChegada || !dataPartida
+                          ? 'Informe destino e datas da viagem para habilitar.'
+                          : previsaoEstadia.erro ??
+                            'Informe uma cidade, estado ou use sua localização atual para habilitar.'}
                       </p>
                     )}
                   </div>

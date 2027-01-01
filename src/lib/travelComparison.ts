@@ -29,6 +29,13 @@ export function haversineMetros(
 
 export function estimarMinutosModal(distM: number, modal: ModalAtivo): number {
   if (!Number.isFinite(distM) || distM <= 0) return 1;
+  if (modal === 'carro' && distM > 15_000) {
+    // Trechos intermunicipais (>15 km): saída/entrada urbana a 24 km/h + rodovia a ~65 km/h
+    const urbanoMin = ((15 * 1.32) / 24) * 60;
+    const rodoviaKm = ((distM - 15_000) * 1.24) / 1000;
+    const rodoviaMin = (rodoviaKm / 65) * 60;
+    return Math.max(1, Math.round(urbanoMin + rodoviaMin));
+  }
   const velocidadeKmh = modal === 'pe' ? 4.5 : modal === 'bicicleta' ? 13 : 24;
   const fatorUrbano = modal === 'pe' ? 1.22 : modal === 'bicicleta' ? 1.28 : 1.32;
   const distKm = (distM * fatorUrbano) / 1000;

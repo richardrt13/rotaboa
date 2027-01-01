@@ -29,3 +29,9 @@ test('uses MapLibre GL with OpenFreeMap attribution and no active Mapbox API cal
     assert.doesNotMatch(content, /api\.mapbox\.com|mapbox-gl|mapbox:\/\/|api\.openrouteservice\.org/, `${name} still references Mapbox or deprecated ORS URL`);
   }
 });
+
+test('vite dev middleware serves raw MapLibre worker without hijacking ?url imports', () => {
+  const viteConfig = readFileSync('vite.config.ts', 'utf8');
+  assert.match(viteConfig, /\/node_modules\/maplibre-gl\/dist\/maplibre-gl-worker\.mjs/);
+  assert.match(viteConfig, /!url\.searchParams\.has\('url'\)/);
+});

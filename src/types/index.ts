@@ -20,6 +20,8 @@ export interface CidadeSelecionada {
   lng: number;
   pais?: string;
   estado?: string;
+  escopo?: 'cidade' | 'estado';
+  bbox?: [number, number, number, number];
 }
 
 export interface OrigemSelecionada {
@@ -189,4 +191,5 @@ export interface SugestaoLugar {
   tipoRaw: string;
   pais?: string;
   estado?: string;
+  bbox?: [number, number, number, number];
 }

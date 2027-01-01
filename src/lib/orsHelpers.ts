@@ -7,6 +7,7 @@ export type OrsProfile = 'driving-car' | 'foot-walking' | 'cycling-regular';
 export const ORS_MATRIX_MAX_POINTS = 50;
 
 export interface OrsGeocodeFeature {
+  bbox?: [number, number, number, number];
   geometry?: { coordinates?: [number, number] };
   properties?: {
     id?: string;
@@ -126,6 +127,20 @@ export function mapOrsFeatureToSuggestion(feature: OrsGeocodeFeature) {
       ? props.country_a.trim().toUpperCase()
       : undefined;
 
+  const bbox =
+    Array.isArray(feature.bbox) &&
+    feature.bbox.length === 4 &&
+    feature.bbox.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
+    feature.bbox[2] > feature.bbox[0] &&
+    feature.bbox[3] > feature.bbox[1]
+      ? ([feature.bbox[0], feature.bbox[1], feature.bbox[2], feature.bbox[3]] as [
+          number,
+          number,
+          number,
+          number,
+        ])
+      : undefined;
+
   return {
     id: props.gid || props.id || `${coords[0]},${coords[1]}`,
     titulo,
@@ -137,7 +152,71 @@ export function mapOrsFeatureToSuggestion(feature: OrsGeocodeFeature) {
     tipoRaw,
     pais: countryAlpha2,
     estado: props.region?.trim() || undefined,
+    ...(bbox ? { bbox } : {}),
   };
+}
+
+function normalizePlaceKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Mescla sugestões de estados/regiões (`layers=region`) com a busca principal
+ * (`locality,localadmin,region`), garantindo que estados homônimos à capital
+ * (ex.: Rio de Janeiro, São Paulo, Québec, New York) apareçam logo abaixo da
+ * cidade correspondente em vez de ficarem fora do corte por `confidence` menor.
+ */
+export function mergeRegionSuggestions<
+  T extends { id: string; titulo: string; nome: string; contexto: string; tipoRaw: string },
+>(primary: T[], regionResults: T[], maxTotal = 7): T[] {
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const dedupeKey = (item: T) =>
+    `${normalizePlaceKey(item.titulo)}|${item.tipoRaw}|${normalizePlaceKey(item.contexto)}`;
+
+  const out: T[] = [];
+  for (const item of primary) {
+    const key = dedupeKey(item);
+    if (seenIds.has(item.id) || seenKeys.has(key)) continue;
+    seenIds.add(item.id);
+    seenKeys.add(key);
+    out.push(item);
+  }
+
+  for (const region of regionResults) {
+    if (region.tipoRaw !== 'region' && region.tipoRaw !== 'macroregion') continue;
+    const key = dedupeKey(region);
+    if (seenIds.has(region.id) || seenKeys.has(key)) continue;
+    seenIds.add(region.id);
+    seenKeys.add(key);
+
+    const regionTitle = normalizePlaceKey(region.titulo);
+    const regionCtx = normalizePlaceKey(region.contexto);
+
+    // Procura cidade/localidade com mesmo nome e mesmo país/contexto para posicionar logo abaixo dela
+    let insertAt = out.findIndex((item) => {
+      if (item.tipoRaw === 'region' || item.tipoRaw === 'macroregion') return false;
+      if (normalizePlaceKey(item.titulo) !== regionTitle) return false;
+      const itemCtx = normalizePlaceKey(item.contexto);
+      if (!regionCtx || !itemCtx) return true;
+      return itemCtx === regionCtx || itemCtx.endsWith(regionCtx) || regionCtx.endsWith(itemCtx);
+    });
+
+    if (insertAt >= 0) {
+      out.splice(insertAt + 1, 0, region);
+    } else {
+      // Sem cidade homônima correspondente: posiciona após o primeiro resultado ou no início
+      const fallbackIdx = out.length > 0 ? Math.min(1, out.length) : 0;
+      out.splice(fallbackIdx, 0, region);
+    }
+  }
+
+  return out.slice(0, maxTotal);
 }
 
 export function extractOrsLegCoordinates(

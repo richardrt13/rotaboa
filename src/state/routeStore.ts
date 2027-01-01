@@ -11,6 +11,16 @@ import { restoreRouteSnapshot } from '@/lib/routePersistence';
 import { MAX_PARADAS_DIA, garantirLugaresObrigatoriosNosDias } from '@/lib/routeEditing';
 import { criarPoiDeEvento, type EventoDescoberto } from '@/lib/eventsHelpers';
 import { clearShareHashFromWindow, type DecodedShareState } from '@/lib/routeShare';
+import { evalOpeningHoursForDay, isHorarioDesconhecido } from '@/lib/openingHours';
+import { otimizarDia, redistribuirParadasPorProximidade } from '@/lib/otimizarDia';
+import {
+  agruparPrevisaoPorDia,
+  detectarMudancaClima,
+  redistribuirDiasPorClima,
+  type OpenMeteoRawResponse,
+  type PrevisaoDia,
+} from '@/lib/weatherPlanning';
+import { calcularRotaOtima } from '@/lib/routeCore';
 import {
   construirComparativo,
   duracaoRecomendada,
@@ -136,11 +146,18 @@ async function loadMatrixTravel(origin: OrigemSelecionada, pois: POI[], candidat
     fetchMatrixDurations(locations, 'pe'),
   ]);
   if (!driveDurations && !walkDurations) return fallback;
-  const index = (poi: POI | null) => (poi ? pool.findIndex((p) => p.id === poi.id) + 1 : 0);
+  const index = (poi: POI | null) => {
+    if (!poi) return 0;
+    const found = pool.findIndex((p) => p.id === poi.id);
+    return found >= 0 ? found + 1 : -1;
+  };
   return (a: POI | null, b: POI | null) => {
     const i = index(a);
     const j = index(b);
     const distM = haversineMetros(a ?? origin, b ?? origin);
+    if (i < 0 || j < 0) {
+      return duracaoRecomendada(construirComparativo({ distanciaM: distM }));
+    }
     const carroSec = driveDurations?.[i]?.[j];
     const peSec = walkDurations?.[i]?.[j];
     return duracaoRecomendada(
@@ -164,22 +181,35 @@ async function runDayWorker(payload: {
   pois: POI[];
   candidatosTotais: POI[];
 }): Promise<ResultadoRota> {
-  return new Promise<ResultadoRota>((resolve, reject) => {
-    const worker = new Worker(new URL('./routeWorker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent) => {
-      const { type, payload: msg } = e.data as { type: string; payload: unknown };
-      worker.terminate();
-      if (type === 'sucesso') resolve(msg as ResultadoRota);
-      else reject(new Error(String(msg)));
+  const fullPayload = { ...payload, maxParadas: 8 };
+  if (typeof Worker === 'undefined') {
+    return calcularRotaOtima(fullPayload);
+  }
+  return new Promise<ResultadoRota>((resolve) => {
+    let settled = false;
+    const fallbackMainThread = () => {
+      if (settled) return;
+      settled = true;
+      resolve(calcularRotaOtima(fullPayload));
     };
-    worker.onerror = () => {
-      worker.terminate();
-      reject(new Error('Falha ao calcular sequência e horários do dia.'));
-    };
-    worker.postMessage({
-      ...payload,
-      maxParadas: 8,
-    });
+    try {
+      const worker = new Worker(new URL('./routeWorker.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = (e: MessageEvent) => {
+        if (settled) return;
+        settled = true;
+        const { type, payload: msg } = e.data as { type: string; payload: unknown };
+        worker.terminate();
+        if (type === 'sucesso') resolve(msg as ResultadoRota);
+        else resolve(calcularRotaOtima(fullPayload));
+      };
+      worker.onerror = () => {
+        worker.terminate();
+        fallbackMainThread();
+      };
+      worker.postMessage(fullPayload);
+    } catch {
+      fallbackMainThread();
+    }
   });
 }
 
@@ -205,6 +235,115 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
     });
   }
 
+  const revalidarComFallback = (): ResultadoRota => {
+    let cursor = parseHHMM(diaBase.horaInicio);
+    const horaFimMin = parseHHMM(diaBase.horaFim);
+    const mealWindows: Record<string, [number, number]> = { almoco: [690, 840], cafe: [900, 1020], jantar: [1110, 1230] };
+    const paradasValidas: ResultadoRota['paradasComHorario'] = [];
+    const tempoLivreFallback: Array<{ inicioMin: number; fimMin: number }> = [];
+    let ultimaComidaFim: number | null = null;
+    let teveAtracaoAposComida = false;
+    let prevCoord = diaBase.polyline[0];
+
+    for (const parada of diaBase.paradasComHorario) {
+      const dist = haversineMetros(prevCoord, { lat: parada.lat, lng: parada.lng });
+      const deslocamento = construirComparativo({ distanciaM: dist });
+      const desloc = duracaoRecomendada(deslocamento);
+      const chegadaBruta = cursor + desloc;
+      const eventoFixo = parada.eventoFixo;
+      const horarios = !eventoFixo && parada.openingHoursRaw
+        ? evalOpeningHoursForDay(parada.openingHoursRaw, diaBase.data, parada.pais ?? '', parada.estado ?? '')
+        : null;
+      if (horarios?.estado === 'fechado') continue;
+      if (eventoFixo && chegadaBruta > eventoFixo.inicioMin + 15) continue;
+      const refeicao = eventoFixo ? 'nenhuma' : (parada.refeicao ?? 'nenhuma');
+      const janela = refeicao !== 'nenhuma' ? mealWindows[refeicao] : undefined;
+      const duracaoEfetiva = eventoFixo ? Math.max(30, eventoFixo.duracaoMin) : parada.tempoVisitaMin;
+      const abreMin = !eventoFixo && parada.abre ? parseHHMM(parada.abre) : undefined;
+      const fechaMin = !eventoFixo && parada.fecha ? parseHHMM(parada.fecha) : undefined;
+      let chegada = eventoFixo
+        ? Math.max(chegadaBruta, eventoFixo.inicioMin)
+        : Math.max(chegadaBruta, abreMin ?? chegadaBruta, janela?.[0] ?? chegadaBruta);
+      let saida = chegada + duracaoEfetiva;
+      if (!eventoFixo && horarios?.estado === 'aberto') {
+        const slot = horarios.intervalos
+          .map((interval) => ({
+            start: Math.max(chegadaBruta, janela?.[0] ?? chegadaBruta, parseHHMM(interval.abre)),
+            end: parseHHMM(interval.fecha) + (interval.fechaDiaSeguinte ? 1440 : 0),
+          }))
+          .find((interval) => interval.start <= (janela?.[1] ?? Number.POSITIVE_INFINITY) && interval.start + duracaoEfetiva <= interval.end && interval.start + duracaoEfetiva <= horaFimMin);
+        if (!slot) continue;
+        chegada = slot.start;
+        saida = chegada + duracaoEfetiva;
+      }
+      const fallbackHoursInvalid = !eventoFixo && (!parada.openingHoursRaw || horarios?.estado === 'desconhecido') && fechaMin !== undefined && saida > fechaMin;
+      const comidaAnteriorInvalida = !eventoFixo && parada.grupo === 'gastronomia' && ultimaComidaFim !== null && (chegada - ultimaComidaFim < 90 || !teveAtracaoAposComida);
+      if ((janela && chegada > janela[1]) || saida > horaFimMin || fallbackHoursInvalid || comidaAnteriorInvalida) continue;
+
+      if (chegada > chegadaBruta + 45) tempoLivreFallback.push({ inicioMin: chegadaBruta, fimMin: chegada });
+      if (parada.grupo === 'gastronomia') { ultimaComidaFim = saida; teveAtracaoAposComida = false; }
+      else if (ultimaComidaFim !== null) teveAtracaoAposComida = true;
+      cursor = saida;
+      prevCoord = { lat: parada.lat, lng: parada.lng };
+      paradasValidas.push({
+        ...parada,
+        ordem: paradasValidas.length + 1,
+        tempoDeslocamentoMin: desloc,
+        distanciaTrechoM: Math.round(dist),
+        deslocamento,
+        chegadaMin: chegada,
+        saidaMin: saida,
+        chegadaFormatada: formatHHMM(chegada),
+        saidaFormatada: formatHHMM(saida),
+      });
+    }
+
+    const origin = diaBase.polyline[0];
+    const nextPolyline = [
+      origin,
+      ...paradasValidas.map((p) => ({ lat: p.lat, lng: p.lng })),
+      ...(diaBase.retornaOrigem && paradasValidas.length > 0 ? [origin] : []),
+    ];
+    const nextTrechos: TrechoRota[] = [];
+    for (let i = 0; i < nextPolyline.length - 1; i++) {
+      const a = nextPolyline[i];
+      const b = nextPolyline[i + 1];
+      const isRetorno = diaBase.retornaOrigem && i === nextPolyline.length - 2;
+      nextTrechos.push({
+        indice: i,
+        de: i === 0 ? 'origem' : paradasValidas[i - 1]?.poiId ?? 'origem',
+        para: isRetorno ? 'origem' : paradasValidas[i]?.poiId ?? 'origem',
+        isRetorno,
+        coordinates: [[a.lng, a.lat], [b.lng, b.lat]],
+      });
+    }
+    const retornoDist = diaBase.retornaOrigem && paradasValidas.length > 0
+      ? Math.round(haversineMetros(prevCoord, origin))
+      : 0;
+    const retornoDeslocamento = retornoDist > 0 ? construirComparativo({ distanciaM: retornoDist }) : undefined;
+    const tempoRetornoMin = retornoDeslocamento ? duracaoRecomendada(retornoDeslocamento) : 0;
+    const tempoDeslocamentoTotalMin = paradasValidas.reduce((s, p) => s + p.tempoDeslocamentoMin, 0) + tempoRetornoMin;
+    const tempoVisitaTotalMin = paradasValidas.reduce((s, p) => s + p.tempoVisitaMin, 0);
+    const distanciaTotalM = paradasValidas.reduce((s, p) => s + p.distanciaTrechoM, 0) + retornoDist;
+
+    return {
+      ...diaBase,
+      paradasComHorario: paradasValidas,
+      paradasOrdenadas: paradasValidas.map((p) => p.poiId),
+      polyline: nextPolyline,
+      trechos: nextTrechos,
+      tempoLivre: tempoLivreFallback,
+      distanciaTotalM,
+      tempoDeslocamentoTotalMin,
+      tempoVisitaTotalMin,
+      tempoTotalMin: tempoDeslocamentoTotalMin + tempoVisitaTotalMin,
+      tempoRetornoMin,
+      distanciaRetornoM: retornoDist,
+      retornoDeslocamento,
+      fonteTrajeto: 'estimativa_linear',
+    };
+  };
+
   try {
     const coords = diaBase.polyline.map((c) => `${c.lng},${c.lat}`).join(';');
     const dirParams = new URLSearchParams({ coords, meio: 'carro' });
@@ -213,7 +352,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       fetch(`/api/route?${dirParams.toString()}`),
       fetchMatrixDurations(locations, 'pe'),
     ]);
-    if (!dirRes.ok) return { ...diaBase, trechos: fallbackTrechos };
+    if (!dirRes.ok) return revalidarComFallback();
 
     const dirData = (await dirRes.json()) as {
       coordinates: Array<[number, number]>;
@@ -222,10 +361,8 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       legs: Array<{ distanceM: number; durationMin: number; coordinates?: Array<[number, number]> }>;
     };
     if (!dirData.coordinates || dirData.coordinates.length < 2) {
-      return { ...diaBase, trechos: fallbackTrechos };
+      return revalidarComFallback();
     }
-
-    const { evalOpeningHoursForDay, isHorarioDesconhecido } = await import('@/lib/openingHours');
 
     let cursor = parseHHMM(diaBase.horaInicio);
     const horaFimMin = parseHHMM(diaBase.horaFim);
@@ -368,7 +505,7 @@ async function enrichWithDirections(diaBase: ResultadoRota): Promise<ResultadoRo
       fonteTrajeto: 'ors_directions',
     };
   } catch {
-    return { ...diaBase, trechos: fallbackTrechos };
+    return revalidarComFallback();
   }
 }
 
@@ -378,12 +515,11 @@ async function fetchPrevisoesPorDia(
   lat: number,
   lng: number,
   datas: string[],
-): Promise<Record<string, import('@/lib/weatherPlanning').PrevisaoDia>> {
+): Promise<Record<string, PrevisaoDia>> {
   try {
     const resp = await fetch(`/api/weather?lat=${lat}&lng=${lng}&tz=auto`);
     if (!resp.ok) return {};
-    const raw = (await resp.json()) as import('@/lib/weatherPlanning').OpenMeteoRawResponse;
-    const { agruparPrevisaoPorDia } = await import('@/lib/weatherPlanning');
+    const raw = (await resp.json()) as OpenMeteoRawResponse;
     return agruparPrevisaoPorDia(raw, datas);
   } catch {
     return {};
@@ -397,6 +533,7 @@ async function fetchEventosCidade(params: {
   lat: number;
   lng: number;
   pais?: string;
+  escopo?: 'cidade' | 'estado';
 }): Promise<POI[]> {
   try {
     const qs = new URLSearchParams({
@@ -407,6 +544,7 @@ async function fetchEventosCidade(params: {
       lng: String(params.lng),
     });
     if (params.pais) qs.set('pais', params.pais);
+    if (params.escopo === 'estado') qs.set('escopo', 'estado');
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 16000);
     const resp = await fetch(`/api/events?${qs.toString()}`, { signal: controller.signal });
@@ -457,10 +595,7 @@ async function editarParadaAtiva(input: {
   }
 
   try {
-    const [{ otimizarDia }, travel] = await Promise.all([
-      import('@/lib/otimizarDia'),
-      loadMatrixTravel(origin, plannedStops, sourcePois),
-    ]);
+    const travel = await loadMatrixTravel(origin, plannedStops, sourcePois);
     const idsOutrosDias = new Set<string>(
       trip.dias
         .filter((d) => d.id !== baseDay.id)
@@ -579,10 +714,7 @@ async function adicionarParadaAtiva(input: {
   plannedStops.push(novoPoi);
 
   try {
-    const [{ otimizarDia }, travel] = await Promise.all([
-      import('@/lib/otimizarDia'),
-      loadMatrixTravel(origin, plannedStops, sourcePois),
-    ]);
+    const travel = await loadMatrixTravel(origin, plannedStops, sourcePois);
     const idsOutrosDias = new Set<string>(
       trip.dias
         .filter((d) => d.id !== baseDay.id)
@@ -778,7 +910,6 @@ export const useRouteStore = create<RouteState>()(
         const datas = trip.dias.map((d) => d.data);
         const previsoes = await fetchPrevisoesPorDia(ponto.lat, ponto.lng, datas);
         if (Object.keys(previsoes).length === 0) return;
-        const { detectarMudancaClima } = await import('@/lib/weatherPlanning');
 
         set((current) => {
           if (!current.resultadoViagem) return {};
@@ -919,6 +1050,7 @@ export const useRouteStore = create<RouteState>()(
         }
 
         const nomeCidade = cidade?.nome || pontoBase.nome.split(',')[0] || 'seu destino';
+        const escopo: 'cidade' | 'estado' = cidade?.escopo === 'estado' ? 'estado' : 'cidade';
 
         clearShareHashFromWindow();
         set({
@@ -972,6 +1104,7 @@ export const useRouteStore = create<RouteState>()(
             lat: targetLat,
             lng: targetLng,
             pais: cidade?.pais,
+            escopo,
           });
 
           const poiParams = new URLSearchParams({
@@ -981,6 +1114,13 @@ export const useRouteStore = create<RouteState>()(
             radius: String(raio),
             dias: String(diasPlanejados.length),
           });
+          if (escopo === 'estado') {
+            poiParams.set('escopo', 'estado');
+            if (origem) {
+              poiParams.set('origemLat', String(origem.lat));
+              poiParams.set('origemLng', String(origem.lng));
+            }
+          }
           if (cidade?.pais) poiParams.set('pais', cidade.pais);
           if (cidade?.estado) poiParams.set('estado', cidade.estado);
           if (preferencia.trim()) poiParams.set('pref', preferencia.trim());
@@ -1041,6 +1181,7 @@ export const useRouteStore = create<RouteState>()(
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   cidade: nomeCidade,
+                  escopo,
                   origem: pontoBase,
                   dias: lote,
                   totalDiasViagem: diasPlanejados.length,
@@ -1065,14 +1206,11 @@ export const useRouteStore = create<RouteState>()(
           });
 
           const { tituloViagem, resumoViagem, curadoPorIA, modeloIA, aviso } = curadoriaResultado;
-          const [{ otimizarDia, redistribuirParadasPorProximidade }, { redistribuirDiasPorClima }, { evalOpeningHoursForDay }, previsoesPorDia] =
-            await Promise.all([
-              import('@/lib/otimizarDia'),
-              import('@/lib/weatherPlanning'),
-              import('@/lib/openingHours'),
-              weatherPromise,
-            ]);
-          const diasProximos = redistribuirParadasPorProximidade(curadoriaResultado.diasCurados);
+          const previsoesPorDia = await weatherPromise;
+          const diasProximos = redistribuirParadasPorProximidade(curadoriaResultado.diasCurados, {
+            minParadasOrigem: 2,
+            escopo,
+          });
           const prefQuerEvento = /\b(esport|sport|nba|nhl|mlb|mls|futebol|soccer|basquet|hockey|hoquei|baseball|beisebol|jogo|jogos|show|concert|teatro)/i.test(
             preferencia,
           );
@@ -1141,6 +1279,39 @@ export const useRouteStore = create<RouteState>()(
             ordenadas: POI[];
           }> = [];
 
+          const selecionarCandidatosRecuperacao = (
+            plan: (typeof diasCurados)[number]['plan'],
+            idsEvitar: ReadonlySet<string>,
+          ): POI[] => {
+            const inicioMin = parseHHMM(plan.horaInicio);
+            const fimMin = parseHHMM(plan.horaFim);
+            const disp = pois
+              .filter((p) => !idsEvitar.has(p.id) && !p.eventoFixo)
+              .filter((p) => {
+                if (!p.openingHoursRaw) return true;
+                return (
+                  evalOpeningHoursForDay(p.openingHoursRaw, plan.data, p.pais ?? '', p.estado ?? '').estado !==
+                  'fechado'
+                );
+              })
+              .sort((a, b) => {
+                const score = (p: POI) =>
+                  (p.iconePrincipal ? 30 : 0) +
+                  Math.min(p.destaque ?? 0, 20) -
+                  haversineMinutes(pontoBase, p) * 0.6;
+                return score(b) - score(a);
+              });
+            const atracoes = disp.filter((p) => p.grupo !== 'gastronomia').slice(0, 4);
+            const comidas = disp.filter((p) => p.grupo === 'gastronomia');
+            const escolhidos: POI[] = [...atracoes];
+            if (comidas[0] && inicioMin <= 840 && fimMin >= 750) {
+              escolhidos.push({ ...comidas[0], refeicao: 'almoco', papel: 'Almoço' });
+            } else if (comidas[0] && fimMin >= 1170) {
+              escolhidos.push({ ...comidas[0], refeicao: 'jantar', papel: 'Jantar' });
+            }
+            return escolhidos;
+          };
+
           for (const item of diasCurados) {
             const previsaoDia = previsoesPorDia[item.plan.data];
             const matrixTravel = await loadMatrixTravel(pontoBase, item.pois, pois);
@@ -1148,7 +1319,7 @@ export const useRouteStore = create<RouteState>()(
             const idsBloqueados = new Set(
               Array.from(idsUsadosGlobal).filter((id) => !idsPropriosDia.has(id)),
             );
-            const optimized = otimizarDia({
+            let optimized = otimizarDia({
               pois: item.pois,
               candidatos: pois,
               idsBloqueados,
@@ -1159,6 +1330,40 @@ export const useRouteStore = create<RouteState>()(
               deslocamentoMin: matrixTravel,
               previsaoDia,
             });
+            // Recuperação automática: nunca deixa um dia planejado virar vazio enquanto houver POIs viáveis
+            if (optimized.length === 0) {
+              const fallbackTravel = (a: POI | null, b: POI | null) =>
+                haversineMinutes(a ?? pontoBase, b ?? pontoBase);
+              const candidatosIneditos = selecionarCandidatosRecuperacao(item.plan, idsBloqueados);
+              if (candidatosIneditos.length > 0) {
+                optimized = otimizarDia({
+                  pois: candidatosIneditos,
+                  candidatos: pois,
+                  idsBloqueados,
+                  inicioMin: parseHHMM(item.plan.horaInicio),
+                  fimMin: parseHHMM(item.plan.horaFim),
+                  data: item.plan.data,
+                  retornaOrigem,
+                  deslocamentoMin: fallbackTravel,
+                  previsaoDia,
+                });
+              }
+              if (optimized.length === 0) {
+                const candidatosLivres = selecionarCandidatosRecuperacao(item.plan, new Set());
+                if (candidatosLivres.length > 0) {
+                  optimized = otimizarDia({
+                    pois: candidatosLivres,
+                    candidatos: pois,
+                    inicioMin: parseHHMM(item.plan.horaInicio),
+                    fimMin: parseHHMM(item.plan.horaFim),
+                    data: item.plan.data,
+                    retornaOrigem,
+                    deslocamentoMin: fallbackTravel,
+                    previsaoDia,
+                  });
+                }
+              }
+            }
             for (const stop of optimized) idsUsadosGlobal.add(stop.id);
             const ordenadas = optimized.map((stop) => ({
               ...stop,
@@ -1178,39 +1383,70 @@ export const useRouteStore = create<RouteState>()(
             diasOtimizados.push({ item, ordenadas });
           }
 
+          const montarDiaCalculado = async (
+            item: (typeof diasCurados)[number],
+            paradasDia: POI[],
+          ) => {
+            const base = await runDayWorker({
+              origem: pontoBase,
+              cidade: nomeCidade,
+              tempoOrcamentoMin: item.plan.orcamentoMin,
+              horaInicio: item.plan.horaInicio,
+              data: item.plan.data,
+              retornaOrigem,
+              manterOrdemCurada: true,
+              pois: paradasDia,
+              candidatosTotais: pois,
+            });
+
+            return enrichWithDirections({
+              ...base,
+              numeroDia: item.plan.numero,
+              data: item.plan.data,
+              rotuloDia: item.plan.rotulo,
+              tipoDia: item.plan.tipoDia,
+              horaInicio: item.plan.horaInicio,
+              horaFim: item.plan.horaFim,
+              titulo: item.titulo,
+              resumo: item.resumo,
+              curadoPorIA,
+              modeloIA,
+              fontePois: poiData.fonte ?? base.fontePois,
+              ...(previsoesPorDia[item.plan.data] ? { clima: previsoesPorDia[item.plan.data] } : {}),
+            });
+          };
+
           const diasCalculados = await Promise.all(
-            diasOtimizados.map(async ({ item, ordenadas }) => {
-              const base = await runDayWorker({
-                origem: pontoBase,
-                cidade: nomeCidade,
-                tempoOrcamentoMin: item.plan.orcamentoMin,
-                horaInicio: item.plan.horaInicio,
-                data: item.plan.data,
-                retornaOrigem,
-                manterOrdemCurada: item.manterOrdemCurada,
-                pois: ordenadas,
-                candidatosTotais: pois,
-              });
-
-              const enriched = await enrichWithDirections({
-                ...base,
-                numeroDia: item.plan.numero,
-                data: item.plan.data,
-                rotuloDia: item.plan.rotulo,
-                tipoDia: item.plan.tipoDia,
-                horaInicio: item.plan.horaInicio,
-                horaFim: item.plan.horaFim,
-                titulo: item.titulo,
-                resumo: item.resumo,
-                curadoPorIA,
-                modeloIA,
-                fontePois: poiData.fonte ?? base.fontePois,
-                ...(previsoesPorDia[item.plan.data] ? { clima: previsoesPorDia[item.plan.data] } : {}),
-              });
-
-              return enriched;
-            }),
+            diasOtimizados.map(({ item, ordenadas }) => montarDiaCalculado(item, ordenadas)),
           );
+
+          // Recuperação sequencial para qualquer dia que o Directions real tenha esvaziado
+          for (let idx = 0; idx < diasCalculados.length; idx++) {
+            if (diasCalculados[idx].paradasComHorario.length > 0) continue;
+            const { item } = diasOtimizados[idx];
+            const fallbackTravel = (a: POI | null, b: POI | null) =>
+              haversineMinutes(a ?? pontoBase, b ?? pontoBase);
+            const recCandidatos = selecionarCandidatosRecuperacao(item.plan, idsUsadosGlobal);
+            const recLista = recCandidatos.length > 0
+              ? recCandidatos
+              : selecionarCandidatosRecuperacao(item.plan, new Set());
+            const recOpt = otimizarDia({
+              pois: recLista,
+              inicioMin: parseHHMM(item.plan.horaInicio),
+              fimMin: parseHHMM(item.plan.horaFim),
+              data: item.plan.data,
+              retornaOrigem,
+              deslocamentoMin: fallbackTravel,
+              previsaoDia: previsoesPorDia[item.plan.data],
+            });
+            if (recOpt.length > 0) {
+              for (const stop of recOpt) idsUsadosGlobal.add(stop.id);
+              diasCalculados[idx] = await montarDiaCalculado(
+                item,
+                recOpt.map((stop) => ({ ...stop, inicioSugeridoMin: stop.inicioMin })),
+              );
+            }
+          }
 
           const diasValidos = diasCalculados
             .filter((d) => d.paradasComHorario.length > 0)
@@ -1263,6 +1499,14 @@ export const useRouteStore = create<RouteState>()(
       reiniciar: () => {
         clearShareHashFromWindow();
         set({
+          cidade: null,
+          origem: null,
+          dataChegada: '',
+          horaChegada: '10:30',
+          dataPartida: '',
+          horaPartida: '18:00',
+          retornaOrigem: true,
+          preferencia: '',
           pois: [],
           lugaresObrigatorios: [],
           paradaFocadaId: null,
@@ -1287,6 +1531,7 @@ export const useRouteStore = create<RouteState>()(
         const datasExpiradas =
           !restored.resultadoViagem &&
           typeof persisted?.dataChegada === 'string' &&
+          persisted.dataChegada.length > 0 &&
           persisted.dataChegada < hoje;
         const freshDates = datasExpiradas ? defaultTripDates() : null;
         return {

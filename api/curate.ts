@@ -57,6 +57,7 @@ interface DiaPlanejado {
 
 interface CurateBody {
   cidade?: string;
+  escopo?: 'cidade' | 'estado';
   origem?: { lat: number; lng: number; nome: string };
   dias: DiaPlanejado[];
   totalDiasViagem?: number;
@@ -161,7 +162,10 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const totalDias = body.totalDiasViagem ?? body.dias.length;
   const evitarSet = new Set(body.idsEvitar ?? []);
 
+  const escopo: 'cidade' | 'estado' = body.escopo === 'estado' ? 'estado' : 'cidade';
+
   // Agrupa geograficamente os candidatos antes da curadoria para evitar zigue-zague entre regiões.
+  // Em roteiro estadual (road trip), usa raio regional maior (35 km) para agrupar por cidade/polo.
   const { regiaoPorPoiId, regioes } = agruparPoisPorRegiao(
     body.pois.slice(0, 110).map((p) => ({
       id: p.id,
@@ -170,6 +174,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
       endereco: (p as CandidatePOI & { endereco?: string }).endereco,
       iconePrincipal: p.iconePrincipal,
     })),
+    escopo === 'estado' ? 35 : 2.8,
   );
 
   // Avalia abertura/fechamento de CADA dia do roteiro usando opening_hours do OSM.
@@ -187,7 +192,9 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
 Você é um curador local sênior do RotaBoa criando roteiros DIA A DIA coerentes, memoráveis e humanos.
 
 Objetivo principal:
-- Garanta que o visitante conheça TODOS os grandes ícones marcados com "iconePrincipal": true nos primeiros dias da estadia (não limite o roteiro ao entorno caminhável — o viajante decide como se deslocar pela cidade, seja metrô, balsa, carro ou caminhada).
+${escopo === 'estado'
+  ? `- ESTE É UM ROTEIRO ESTADUAL / REGIONAL (road trip pelo estado/província de ${body.cidade || 'destino'}). Dedique cada dia (ou blocos consecutivos de dias) a uma cidade ou sub-região coerente de "regioesSugeridas", traçando uma sequência geográfica lógica pelo estado sem vai-e-volta desnecessário por rodovias.`
+  : `- Garanta que o visitante conheça TODOS os grandes ícones marcados com "iconePrincipal": true nos primeiros dias da estadia (não limite o roteiro ao entorno caminhável — o viajante decide como se deslocar pela cidade, seja metrô, balsa, carro ou caminhada).`}
 - Em viagens de 3 dias ou mais (${totalDias >= 3 ? 'ESTADIA LONGA — após cobrir os ícones principais, inclua joias menos óbvias/hidden gems marcando isHiddenGem=true' : 'estadia curta — foque nos ícones essenciais e marque isHiddenGem=false'}), mescle também descobertas locais menos óbvias ("potencialJoia": true) para enriquecer a experiência.
 
 Regras obrigatórias:
