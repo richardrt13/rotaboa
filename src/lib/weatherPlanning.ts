@@ -356,6 +356,7 @@ export function redistribuirDiasPorClima<
     const diaRuim = result[ruim.idx];
     for (let i = 0; i < diaRuim.pois.length; i++) {
       const outdoor = diaRuim.pois[i];
+      if ((outdoor as { eventoFixo?: unknown }).eventoFixo) continue;
       if (!isOutdoorRuim(outdoor, ruim.clima)) continue;
 
       let trocou = false;
@@ -365,6 +366,7 @@ export function redistribuirDiasPorClima<
         const diaBom = result[bom.idx];
         const j = diaBom.pois.findIndex(
           (cand) =>
+            !(cand as { eventoFixo?: unknown }).eventoFixo &&
             isIndoorAtracao(cand) &&
             !isClosedOnDay?.(cand, diaRuim.plan.data) &&
             !isClosedOnDay?.(outdoor, diaBom.plan.data),

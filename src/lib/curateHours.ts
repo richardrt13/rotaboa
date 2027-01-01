@@ -15,6 +15,15 @@ export interface CurateCandidateInput {
   destaque?: number;
   potencialJoia?: boolean;
   iconePrincipal?: boolean;
+  eventoFixo?: {
+    data: string;
+    inicioMin: number;
+    duracaoMin: number;
+    tipo: 'esporte' | 'show' | 'teatro' | 'evento';
+    liga?: string;
+    arena?: string;
+    url?: string;
+  };
 }
 
 export interface CurateDayInput {
@@ -56,7 +65,7 @@ export function buildCompactPoisForCurate(
   evitarSet: Set<string>,
   evalDay: EvalDayHoursFn,
 ) {
-  return pois.slice(0, 80).map((p) => {
+  return pois.slice(0, 110).map((p) => {
     const hasRaw = Boolean(p.openingHoursRaw?.trim());
     const horariosPorDia: Record<string, string> = {};
     let todosDesconhecidos = true;
@@ -73,6 +82,9 @@ export function buildCompactPoisForCurate(
 
     const horarioDesconhecido = !hasRaw || todosDesconhecidos;
 
+    const formatFixoHHMM = (min: number) =>
+      `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
     return {
       id: p.id,
       nome: p.nome,
@@ -82,6 +94,18 @@ export function buildCompactPoisForCurate(
       lat: Number(p.lat.toFixed(5)),
       lng: Number(p.lng.toFixed(5)),
       visitaSugeridaMin: p.tempoVisitaMin,
+      ...(p.eventoFixo
+        ? {
+            eventoFixo: {
+              data: p.eventoFixo.data,
+              horaInicio: formatFixoHHMM(p.eventoFixo.inicioMin),
+              duracaoMin: p.eventoFixo.duracaoMin,
+              tipo: p.eventoFixo.tipo,
+              ...(p.eventoFixo.liga ? { liga: p.eventoFixo.liga } : {}),
+              ...(p.eventoFixo.arena ? { arena: p.eventoFixo.arena } : {}),
+            },
+          }
+        : {}),
       ...(hasRaw ? { horariosPorDia } : {}),
       ...(horarioDesconhecido ? { horarioDesconhecido: true } : {}),
       ...(horarioDesconhecido && (p.abre || p.fecha) ? { abre: p.abre ?? null, fecha: p.fecha ?? null } : {}),

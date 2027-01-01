@@ -73,14 +73,20 @@ export function candidateMatchesCity(candidate: NominatimCandidate, cidade: stri
   return cityFields.some((c) => c === target || c.includes(target) || target.includes(c));
 }
 
+const DISTRICT_TYPES = new Set(['suburb', 'neighbourhood', 'quarter']);
+const DISTRICT_SEED_RE = /\b(bairro|distrito|district|quarter|neighborhood|neighbourhood|chinatown|market|alley|vila|centro historico|old town|soho|west|east)\b/;
+
 export function candidateHasValidType(
   candidate: NominatimCandidate,
   categoria: string,
   grupo: 'atracao' | 'gastronomia',
+  seedNome = '',
 ): boolean {
   const type = (candidate.type ?? '').toLowerCase();
   const category = (candidate.category ?? candidate.class ?? '').toLowerCase();
-  if (IGNORED_TYPES.has(type)) return false;
+  const seedHint = norm(`${categoria} ${seedNome}`);
+  const permiteBairro = grupo === 'atracao' && DISTRICT_SEED_RE.test(seedHint);
+  if (IGNORED_TYPES.has(type) && !(permiteBairro && DISTRICT_TYPES.has(type))) return false;
   if (category === 'highway' || category === 'railway' || category === 'public_transport') return false;
   const catNorm = norm(categoria);
   if (/\bmercado\b|\bmarket\b/.test(catNorm) && type === 'supermarket') return false;
@@ -123,7 +129,7 @@ export function pickBestNominatimIconCandidate(
 ): NominatimCandidate | null {
   for (const cand of candidates) {
     if (!candidateMatchesCity(cand, cidade)) continue;
-    if (!candidateHasValidType(cand, seed.categoria, seed.grupo)) continue;
+    if (!candidateHasValidType(cand, seed.categoria, seed.grupo, seed.nome)) continue;
     if (!candidateMatchesSeedName(cand, seed.nome, cidade)) continue;
     return cand;
   }

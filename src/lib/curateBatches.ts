@@ -165,6 +165,8 @@ export async function curarDiasEmLotes<P extends BatchPoiBase>(
         for (const item of aiDay?.paradas ?? []) {
           const base = poiById.get(item.poiId);
           if (!base) continue;
+          const aindaHaIneditos = pois.some((p) => !usedIdsGlobal.has(p.id));
+          if (usedIdsGlobal.has(item.poiId) && aindaHaIneditos) continue;
           usedIdsGlobal.add(item.poiId);
           stops.push({
             ...base,

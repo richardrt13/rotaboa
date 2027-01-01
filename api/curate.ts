@@ -1,4 +1,4 @@
-import { ipRateLimit, clientIp, validateBodySize } from './lib/ipRateLimit.js';
+import { ipRateLimit, clientIp, validateBodySize } from './_lib/ipRateLimit.js';
 
 interface VercelLikeReq {
   method?: string;
@@ -34,6 +34,15 @@ interface CandidatePOI {
   destaque?: number;
   potencialJoia?: boolean;
   iconePrincipal?: boolean;
+  eventoFixo?: {
+    data: string;
+    inicioMin: number;
+    duracaoMin: number;
+    tipo: 'esporte' | 'show' | 'teatro' | 'evento';
+    liga?: string;
+    arena?: string;
+    url?: string;
+  };
 }
 
 interface DiaPlanejado {
@@ -148,12 +157,13 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   const validIds = new Set(body.pois.map((p) => p.id));
+  const poiById = new Map(body.pois.map((p) => [p.id, p]));
   const totalDias = body.totalDiasViagem ?? body.dias.length;
   const evitarSet = new Set(body.idsEvitar ?? []);
 
   // Agrupa geograficamente os candidatos antes da curadoria para evitar zigue-zague entre regiões.
   const { regiaoPorPoiId, regioes } = agruparPoisPorRegiao(
-    body.pois.slice(0, 80).map((p) => ({
+    body.pois.slice(0, 110).map((p) => ({
       id: p.id,
       lat: p.lat,
       lng: p.lng,
@@ -181,8 +191,10 @@ Objetivo principal:
 - Em viagens de 3 dias ou mais (${totalDias >= 3 ? 'ESTADIA LONGA — após cobrir os ícones principais, inclua joias menos óbvias/hidden gems marcando isHiddenGem=true' : 'estadia curta — foque nos ícones essenciais e marque isHiddenGem=false'}), mescle também descobertas locais menos óbvias ("potencialJoia": true) para enriquecer a experiência.
 
 Regras obrigatórias:
-1. Priorize diversidade máxima: ${totalDias <= 7 ? 'NUNCA repita um mesmo poiId em dias diferentes.' : 'evite repetir poiIds já marcados com "jaUsadoEmDiaAnterior": true sempre que houver candidatos inéditos suficientes; só revisite parques ou grandes polos se os inéditos se esgotarem.'}
-2. Respeite estritamente a janela de cada dia (horaInicio, horaFim, orcamentoMin):
+1. Priorize diversidade máxima: NUNCA repita um mesmo poiId em dias diferentes sempre que houver candidatos inéditos suficientes. Nunca repita atrações entre dias; só reutilize parques ou grandes polos em viagens muito longas (>10 dias) se os inéditos se esgotarem.
+2. Varie as categorias dentro de cada dia: evite empilhar 3 museus seguidos — combine ícones, parques/mirantes, bibliotecas/arquitetura, bairros culturais, esportes/arenas/entretenimento e gastronomia local.
+   - Candidatos com "eventoFixo" são jogos esportivos (NBA, NHL, MLB, futebol, etc.) ou shows REAIS confirmados para a data e horário exatos. Quando existirem na lista, inclua 1 a 2 eventos marcantes na data exata ("eventoFixo.data" === "data" do dia), especialmente em viagens de 3+ dias ou quando o usuário pedir esportes/shows. NUNCA coloque um "eventoFixo" em um dia com data diferente. Dias com "eventoFixo" noturno têm a janela estendida automaticamente até 23:30.
+3. Respeite estritamente a janela de cada dia (horaInicio, horaFim, orcamentoMin):
    - Em dias de "chegada", considere o horário de entrada na cidade e comece com ritmo mais leve e acolhedor.
    - Em dias de "partida", garanta um programa curto e próximo que termine com folga antes do horário de saída.
    - Em dias "cheio", distribua o passeio com fôlego entre manhã, almoço, tarde e fim de tarde/noite.
@@ -295,6 +307,8 @@ Regras obrigatórias:
       const parsed = JSON.parse(rawText) as CuratedTripResponse;
       const usedGlobal = new Set<string>(body.idsEvitar ?? []);
       const cleanedDays: CuratedDay[] = [];
+      const unusedPoolRemaining = () =>
+        body.pois.some((p) => !usedGlobal.has(p.id));
 
       for (const reqDay of body.dias) {
         const aiDay = (parsed.dias ?? []).find((d) => d.numero === reqDay.numero);
@@ -302,16 +316,27 @@ Regras obrigatórias:
         const usedInDay = new Set<string>();
         for (const s of aiDay?.paradas ?? []) {
           if (!validIds.has(s.poiId) || usedInDay.has(s.poiId)) continue;
-          if (totalDias <= 7 && usedGlobal.has(s.poiId)) continue;
+          const candidatePoi = poiById.get(s.poiId);
+          // Nunca alocar um jogo/evento de data fixa em um dia diferente do evento
+          if (candidatePoi?.eventoFixo && candidatePoi.eventoFixo.data !== reqDay.data) continue;
+          // Bloqueia repetição entre dias sempre que ainda existirem candidatos inéditos no pool
+          if (usedGlobal.has(s.poiId) && (totalDias <= 10 || unusedPoolRemaining())) continue;
           usedInDay.add(s.poiId);
           usedGlobal.add(s.poiId);
+          const duracao = candidatePoi?.eventoFixo
+            ? Math.min(240, Math.max(60, Math.round(candidatePoi.eventoFixo.duracaoMin)))
+            : Math.min(210, Math.max(15, Math.round(s.tempoVisitaMin || 40)));
           stops.push({
             poiId: s.poiId,
-            tempoVisitaMin: Math.min(120, Math.max(15, Math.round(s.tempoVisitaMin || 40))),
+            tempoVisitaMin: duracao,
             papel: String(s.papel || 'Parada').trim().slice(0, 28),
             motivo: String(s.motivo || '').trim().slice(0, 180),
             isHiddenGem: Boolean(s.isHiddenGem),
-            refeicao: ['almoco', 'jantar', 'cafe'].includes(s.refeicao) ? s.refeicao : 'nenhuma',
+            refeicao: candidatePoi?.eventoFixo
+              ? 'nenhuma'
+              : ['almoco', 'jantar', 'cafe'].includes(s.refeicao)
+                ? s.refeicao
+                : 'nenhuma',
           });
         }
         cleanedDays.push({

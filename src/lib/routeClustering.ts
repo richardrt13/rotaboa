@@ -49,13 +49,10 @@ function nomeDaRegiao(membros: ClusterablePoi[], idx: number): string {
   return maisFrequente ?? `Região ${idx + 1}`;
 }
 
-export function agruparPoisPorRegiao<P extends ClusterablePoi>(
+function clusterWithRadius<P extends ClusterablePoi>(
   pois: P[],
-  raioKm: number = 2.8,
-): {
-  regiaoPorPoiId: Map<string, { id: string; nome: string }>;
-  regioes: RegiaoCluster[];
-} {
+  raioKm: number,
+): Array<{ centro: { lat: number; lng: number }; membros: P[] }> {
   const ordenados = [...pois].sort(
     (a, b) => Number(Boolean(b.iconePrincipal)) - Number(Boolean(a.iconePrincipal)),
   );
@@ -84,6 +81,31 @@ export function agruparPoisPorRegiao<P extends ClusterablePoi>(
     } else {
       clusters.push({ centro: { lat: poi.lat, lng: poi.lng }, membros: [poi] });
     }
+  }
+  return clusters;
+}
+
+export function agruparPoisPorRegiao<P extends ClusterablePoi>(
+  pois: P[],
+  raioKm: number = 2.8,
+): {
+  regiaoPorPoiId: Map<string, { id: string; nome: string }>;
+  regioes: RegiaoCluster[];
+} {
+  let clusters = clusterWithRadius(pois, raioKm);
+
+  // Em metrópoles densas (ex.: Downtown Toronto), um único cluster de 2,8 km pode engolir
+  // mais de 55% dos POIs. Subdividimos esse núcleo denso com raio menor para criar dias distintos.
+  if (pois.length >= 24) {
+    const refined: typeof clusters = [];
+    for (const c of clusters) {
+      if (c.membros.length > pois.length * 0.55 && c.membros.length >= 16) {
+        refined.push(...clusterWithRadius(c.membros, Math.max(1.2, raioKm * 0.5)));
+      } else {
+        refined.push(c);
+      }
+    }
+    clusters = refined;
   }
 
   clusters.sort((a, b) => b.membros.length - a.membros.length);

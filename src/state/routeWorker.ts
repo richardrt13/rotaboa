@@ -24,6 +24,7 @@ interface POI {
   conferirHorarioFeriado?: boolean;
   inicioSugeridoMin?: number;
   obrigatoria?: boolean;
+  eventoFixo?: import('@/types').EventoFixo;
   fonte?: 'osm' | 'mapbox';
   destaque?: number;
   papel?: string;
@@ -83,6 +84,7 @@ interface ParadaComHorario {
   estado?: string;
   horarioDesconhecido?: boolean;
   obrigatoria?: boolean;
+  eventoFixo?: import('@/types').EventoFixo;
 }
 
 function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -359,9 +361,11 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
     const mealWindows: Record<string, [number, number]> = { almoco: [690, 840], cafe: [900, 1020], jantar: [1110, 1230] };
     const meal = poi.refeicao && poi.refeicao !== 'nenhuma' ? mealWindows[poi.refeicao] : undefined;
     if (meal) chegadaEfetiva = Math.max(chegadaEfetiva, meal[0]);
+    if (poi.eventoFixo) chegadaEfetiva = Math.max(chegadaEfetiva, poi.eventoFixo.inicioMin);
     if (poi.inicioSugeridoMin !== undefined) chegadaEfetiva = Math.max(chegadaEfetiva, poi.inicioSugeridoMin);
     if (chegadaEfetiva - chegadaBruta > 45) tempoLivre.push({ inicioMin: chegadaBruta, fimMin: chegadaEfetiva });
-    const saida = chegadaEfetiva + ponto.tempoVisitaMin;
+    const duracaoEfetiva = poi.eventoFixo ? Math.max(30, poi.eventoFixo.duracaoMin) : ponto.tempoVisitaMin;
+    const saida = chegadaEfetiva + duracaoEfetiva;
 
     distanciaTotalM += dist;
     tempoDeslocamentoTotalMin += desloc;
@@ -384,7 +388,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
       saidaMin: saida,
       chegadaFormatada: formatHHMM(chegadaEfetiva),
       saidaFormatada: formatHHMM(saida),
-      tempoVisitaMin: ponto.tempoVisitaMin,
+      tempoVisitaMin: duracaoEfetiva,
       tempoDeslocamentoMin: desloc,
       distanciaTrechoM: Math.round(dist),
       deslocamento: deslocComp,
@@ -400,6 +404,7 @@ function calcularRotaOtima(entrada: AlgoritmoEntrada) {
       estado: poi.estado,
       horarioDesconhecido: isHorarioDesconhecido(poi.openingHoursRaw, avaliado?.estado, poi.abre, poi.fecha),
       obrigatoria: Boolean(poi.obrigatoria),
+      ...(poi.eventoFixo ? { eventoFixo: poi.eventoFixo } : {}),
     });
 
     cursorMin = saida;

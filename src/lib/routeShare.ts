@@ -60,6 +60,7 @@ interface CompactStop {
   hg?: 1;
   rf?: 'almoco' | 'jantar' | 'cafe' | 'nenhuma';
   ob?: 1;
+  ef?: { d: string; i: number; du: number; t: 'esporte' | 'show' | 'teatro' | 'evento'; l?: string; a?: string; u?: string };
   ch?: 1;
   hd?: 1;
   ab?: string;
@@ -251,6 +252,19 @@ export function toCompactPayload(state: ShareableRouteState): CompactPayload {
         ...(stop.isHiddenGem ? { hg: 1 } : {}),
         ...(stop.refeicao && stop.refeicao !== 'nenhuma' ? { rf: stop.refeicao } : {}),
         ...(stop.obrigatoria ? { ob: 1 } : {}),
+        ...(stop.eventoFixo
+          ? {
+              ef: {
+                d: stop.eventoFixo.data,
+                i: Math.round(stop.eventoFixo.inicioMin),
+                du: Math.round(stop.eventoFixo.duracaoMin),
+                t: stop.eventoFixo.tipo,
+                ...(stop.eventoFixo.liga ? { l: stop.eventoFixo.liga } : {}),
+                ...(stop.eventoFixo.arena ? { a: stop.eventoFixo.arena } : {}),
+                ...(stop.eventoFixo.url ? { u: stop.eventoFixo.url } : {}),
+              },
+            }
+          : {}),
         ...(stop.conferirHorarioFeriado ? { ch: 1 } : {}),
         ...(stop.horarioDesconhecido ? { hd: 1 } : {}),
         ...(stop.abre ? { ab: stop.abre } : {}),
@@ -309,6 +323,23 @@ function expandStop(raw: unknown): ParadaComHorario | null {
     isHiddenGem: raw.hg === 1,
     refeicao,
     obrigatoria: raw.ob === 1,
+    ...(isRecord(raw.ef) &&
+    typeof raw.ef.d === 'string' &&
+    isFiniteNum(raw.ef.i) &&
+    isFiniteNum(raw.ef.du) &&
+    (raw.ef.t === 'esporte' || raw.ef.t === 'show' || raw.ef.t === 'teatro' || raw.ef.t === 'evento')
+      ? {
+          eventoFixo: {
+            data: raw.ef.d,
+            inicioMin: raw.ef.i,
+            duracaoMin: raw.ef.du,
+            tipo: raw.ef.t,
+            ...(typeof raw.ef.l === 'string' ? { liga: raw.ef.l } : {}),
+            ...(typeof raw.ef.a === 'string' ? { arena: raw.ef.a } : {}),
+            ...(typeof raw.ef.u === 'string' ? { url: raw.ef.u } : {}),
+          },
+        }
+      : {}),
     conferirHorarioFeriado: raw.ch === 1,
     horarioDesconhecido: raw.hd === 1,
     abre: typeof raw.ab === 'string' ? raw.ab : undefined,
@@ -407,6 +438,7 @@ function expandPayload(raw: unknown): DecodedShareState | null {
         refeicao: stop.refeicao,
         conferirHorarioFeriado: stop.conferirHorarioFeriado,
         obrigatoria: stop.obrigatoria,
+        ...(stop.eventoFixo ? { eventoFixo: stop.eventoFixo } : {}),
       };
       if (!poiMap.has(poi.id)) poiMap.set(poi.id, poi);
       if (stop.obrigatoria && !obrigatoriosMap.has(poi.id)) obrigatoriosMap.set(poi.id, poi);

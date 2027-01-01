@@ -25,8 +25,10 @@ export interface IconicOverpassMatch {
 }
 
 const FOOD_AMENITIES = new Set(['restaurant', 'cafe', 'bakery', 'bar', 'pub', 'ice_cream']);
-const TOURISM_TYPES = new Set(['attraction', 'museum', 'viewpoint', 'gallery', 'aquarium', 'zoo']);
+const TOURISM_TYPES = new Set(['attraction', 'museum', 'viewpoint', 'gallery', 'aquarium', 'zoo', 'theme_park']);
 const HISTORIC_TYPES = new Set(['monument', 'memorial', 'castle', 'ruins', 'fort']);
+const CULTURE_AMENITIES = new Set(['library', 'theatre', 'arts_centre', 'music_venue', 'place_of_worship']);
+const SPORT_LEISURE = new Set(['stadium', 'sports_centre', 'arena']);
 
 function normalizeName(raw: string): string {
   return raw
@@ -54,12 +56,22 @@ function typeCompatible(seed: IconicSeedForMatch, tags: Record<string, string>):
   if (/\brestaurante\b|\brestaurant\b/.test(categoria) || seed.grupo === 'gastronomia') {
     return FOOD_AMENITIES.has(tags.amenity ?? '');
   }
+  if (/\bbiblioteca\b|\blibrary\b/.test(categoria)) {
+    return tags.amenity === 'library' || TOURISM_TYPES.has(tags.tourism ?? '');
+  }
+  if (/\bestadio\b|\bstadium\b|\barena\b/.test(categoria)) {
+    return SPORT_LEISURE.has(tags.leisure ?? '') || tags.building === 'stadium' || TOURISM_TYPES.has(tags.tourism ?? '');
+  }
   if (/\bmuseu\b|\bmuseum\b/.test(categoria)) return tags.tourism === 'museum';
 
   return (
     TOURISM_TYPES.has(tags.tourism ?? '') ||
     HISTORIC_TYPES.has(tags.historic ?? '') ||
+    CULTURE_AMENITIES.has(tags.amenity ?? '') ||
+    SPORT_LEISURE.has(tags.leisure ?? '') ||
+    tags.building === 'stadium' ||
     tags.leisure === 'park' ||
+    tags.leisure === 'garden' ||
     tags.natural === 'beach' ||
     FOOD_AMENITIES.has(tags.amenity ?? '') ||
     tags.amenity === 'marketplace'

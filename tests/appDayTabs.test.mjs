@@ -19,3 +19,9 @@ test('changing the selected day resets the itinerary scroll position', () => {
   assert.match(app, /const onSelecionarDia = \(valor: string\) => \{/);
   assert.match(app, /conteudoPainelRef\.current\?\.scrollTo\(\{ top: 0, behavior: 'smooth' \}\)/);
 });
+
+test('GlassTabs does not let inline-flex override grid layout for multi-row day selectors', () => {
+  const glassTabs = readFileSync(new URL('../src/components/liquid-glass/glass-tabs.tsx', import.meta.url), 'utf8');
+  assert.match(glassTabs, /const isGrid = /);
+  assert.match(glassTabs, /isGrid \? 'grid' : `inline-flex/);
+});

@@ -1,4 +1,4 @@
-import { ipRateLimit, clientIp } from './lib/ipRateLimit.js';
+import { ipRateLimit, clientIp } from './_lib/ipRateLimit.js';
 
 interface VercelLikeReq {
   query: Record<string, string | string[] | undefined>;
@@ -74,6 +74,7 @@ import {
   type NominatimCandidate,
 } from '../src/lib/nominatimIconMatch.js';
 import { calcularBonusPreferencia } from '../src/lib/preferenceScoring.js';
+import { classificarBucketAtracao, selecionarPoolBalanceado } from '../src/lib/poiSelection.js';
 
 const ICONIC_SCHEMA = {
   type: 'OBJECT',
@@ -170,17 +171,37 @@ function categorize(tags: Record<string, string>): {
   if (amenity === 'marketplace') {
     return { categoria: 'Mercado', subtipo: 'mercado', grupo: 'atracao', tempoVisitaMin: 50 };
   }
+  if (amenity === 'library') {
+    return { categoria: 'Biblioteca', subtipo: 'biblioteca', grupo: 'atracao', tempoVisitaMin: 45 };
+  }
+  if (amenity === 'theatre' || amenity === 'arts_centre' || amenity === 'music_venue') {
+    return { categoria: 'Teatro e Cultura', subtipo: amenity, grupo: 'atracao', tempoVisitaMin: 60 };
+  }
+  if (amenity === 'place_of_worship') {
+    return { categoria: 'Patrimônio', subtipo: 'igreja', grupo: 'atracao', tempoVisitaMin: 35 };
+  }
 
   const tourism = tags.tourism ?? '';
   const historic = tags.historic ?? '';
+  if (tags.leisure === 'stadium' || tags.building === 'stadium') {
+    return { categoria: 'Estádio / Arena', subtipo: 'estadio', grupo: 'atracao', tempoVisitaMin: 70 };
+  }
   if (tourism === 'museum') return { categoria: 'Museu', subtipo: 'museu', grupo: 'atracao', tempoVisitaMin: 65 };
   if (tourism === 'gallery') return { categoria: 'Galeria', subtipo: 'galeria', grupo: 'atracao', tempoVisitaMin: 45 };
   if (tourism === 'viewpoint') return { categoria: 'Mirante', subtipo: 'mirante', grupo: 'atracao', tempoVisitaMin: 30 };
-  if (tourism === 'aquarium' || tourism === 'zoo') {
-    return { categoria: tourism === 'zoo' ? 'Zoológico' : 'Aquário', subtipo: tourism, grupo: 'atracao', tempoVisitaMin: 75 };
+  if (tourism === 'aquarium' || tourism === 'zoo' || tourism === 'theme_park') {
+    return {
+      categoria: tourism === 'zoo' ? 'Zoológico' : tourism === 'theme_park' ? 'Parque temático' : 'Aquário',
+      subtipo: tourism,
+      grupo: 'atracao',
+      tempoVisitaMin: 75,
+    };
   }
   if (tags.leisure === 'park') {
     return { categoria: 'Parque', subtipo: 'parque', grupo: 'atracao', tempoVisitaMin: 50 };
+  }
+  if (tags.leisure === 'garden') {
+    return { categoria: 'Jardim', subtipo: 'jardim', grupo: 'atracao', tempoVisitaMin: 45 };
   }
   if (tourism === 'attraction') return { categoria: 'Atração', subtipo: 'atracao', grupo: 'atracao', tempoVisitaMin: 45 };
   if (historic === 'monument' || historic === 'memorial') {
@@ -192,8 +213,8 @@ function categorize(tags: Record<string, string>): {
   return { categoria: 'Ponto turístico', subtipo: 'turismo', grupo: 'atracao', tempoVisitaMin: 35 };
 }
 
-const ATR_OUT_LIMIT = 600;
-const FOOD_OUT_LIMIT = 400;
+const ATR_OUT_LIMIT = 900;
+const FOOD_OUT_LIMIT = 450;
 const FOOD_AMENITIES = new Set(['restaurant', 'cafe', 'bakery', 'bar', 'pub', 'ice_cream']);
 
 function buildOverpassQuery(lat: number, lng: number, radiusM: number): string {
@@ -204,11 +225,23 @@ function buildOverpassQuery(lat: number, lng: number, radiusM: number): string {
   return `
     [out:json][timeout:25];
     (
-      nwr["tourism"~"^(attraction|museum|viewpoint|gallery|aquarium|zoo)$"]["name"](around:${radiusM},${lat},${lng});
+      nwr["tourism"~"^(attraction|museum|viewpoint|gallery|aquarium|zoo|theme_park)$"]["name"](around:${radiusM},${lat},${lng});
       nwr["historic"~"^(monument|memorial|castle|ruins|fort)$"]["name"](around:${radiusM},${lat},${lng});
       nwr["amenity"="marketplace"]["name"](around:${radiusM},${lat},${lng});
+      nwr["amenity"="library"]["name"]["wikipedia"](around:${radiusM},${lat},${lng});
+      nwr["amenity"="library"]["name"]["wikidata"](around:${radiusM},${lat},${lng});
+      nwr["amenity"="library"]["name"]["website"](around:${radiusM},${lat},${lng});
+      nwr["leisure"="stadium"]["name"](around:${radiusM},${lat},${lng});
+      nwr["building"="stadium"]["name"](around:${radiusM},${lat},${lng});
+      nwr["amenity"~"^(theatre|arts_centre|music_venue)$"]["name"]["wikipedia"](around:${radiusM},${lat},${lng});
+      nwr["amenity"~"^(theatre|arts_centre|music_venue)$"]["name"]["wikidata"](around:${radiusM},${lat},${lng});
+      nwr["amenity"="place_of_worship"]["name"]["wikipedia"](around:${radiusM},${lat},${lng});
+      nwr["amenity"="place_of_worship"]["name"]["wikidata"](around:${radiusM},${lat},${lng});
       nwr["leisure"="park"]["name"]["wikipedia"](around:${radiusM},${lat},${lng});
       nwr["leisure"="park"]["name"]["wikidata"](around:${radiusM},${lat},${lng});
+      nwr["leisure"="park"]["name"]["website"](around:${radiusM},${lat},${lng});
+      nwr["leisure"="garden"]["name"]["wikipedia"](around:${radiusM},${lat},${lng});
+      nwr["leisure"="garden"]["name"]["wikidata"](around:${radiusM},${lat},${lng});
       nwr["natural"="beach"]["name"](around:${radiusM},${lat},${lng});
     )->.atr;
     (
@@ -263,18 +296,37 @@ async function fetchOverpass(query: string): Promise<OverpassElement[]> {
   return [];
 }
 
-async function fetchIconicSeeds(cidade: string, dias: number): Promise<IconicSeed[]> {
+async function fetchIconicSeeds(
+  cidade: string,
+  dias: number,
+  preferencia?: string,
+  mes?: string,
+): Promise<IconicSeed[]> {
   const key = process.env.GEMINI_API_KEY || process.env.VITE_GOOGLE_GEMINI;
   if (!key || !cidade) return [];
 
-  const targetCount = dias >= 6 ? 18 : dias >= 3 ? 14 : 10;
-  const prompt = `Liste os ${targetCount} pontos turísticos e experiências mais icônicos e imperdíveis de ${cidade} (incluindo torres, ilhas, mercados famosos, museus principais, bairros históricos, parques icônicos e 2 a 4 clássicos gastronômicos da cidade).
-Use o nome oficial local como aparece nos mapas (ex: "CN Tower", "Toronto Islands", "St. Lawrence Market").
+  const targetCount = dias >= 6 ? 26 : dias >= 3 ? 20 : 14;
+  const prefLine = preferencia?.trim()
+    ? `\n- Considere fortemente estas preferências do viajante: "${preferencia.trim()}".`
+    : '';
+  const mesLine = mes?.trim()
+    ? `\n- A viagem acontece em ${mes.trim()}: inclua atrações que fazem sentido nessa época do ano.`
+    : '';
+
+  const prompt = `Liste os ${targetCount} pontos turísticos, culturais, esportivos e experiências mais icônicos e memoráveis de ${cidade}, garantindo DIVERSIDADE real de categorias:
+- Grandes marcos/torres/museus principais
+- Parques icônicos e melhores mirantes de skyline/pôr do sol (ex.: em Toronto, "Riverdale Park East", "High Park", "Toronto Islands")
+- Bibliotecas arquitetônicas, livrarias históricas ou centros culturais famosos (ex.: "Toronto Reference Library", "Thomas Fisher Rare Book Library")
+- Bairros históricos/culturais e mercados famosos (ex.: "Distillery District", "Kensington Market", "St. Lawrence Market")
+- Estádios, arenas e museus esportivos emblemáticos da cidade (ex.: "Scotiabank Arena", "Rogers Centre", "Hockey Hall of Fame", "Maracanã", "Santiago Bernabéu")
+- 3 a 5 clássicos gastronômicos locais (restaurantes, cafés ou mercados gastronômicos reais)${prefLine}${mesLine}
+
+Use o nome oficial local exatamente como aparece nos mapas (OpenStreetMap). Não repita lugares nem invente nomes.
 Para cada item informe:
 - "nome": nome oficial local
-- "categoria": ex: Torre, Ilha, Museu, Mercado, Parque, Bairro histórico, Restaurante, Café
+- "categoria": ex: Torre, Ilha, Museu, Biblioteca, Estádio / Arena, Teatro, Mercado, Parque, Mirante, Bairro histórico, Restaurante, Café
 - "grupo": exatamente "atracao" ou "gastronomia"
-- "tempoVisitaMin": duração realista (25 a 120)`;
+- "tempoVisitaMin": duração realista (25 a 150)`;
 
   for (const model of FAST_MODELS) {
     const controller = new AbortController();
@@ -312,7 +364,7 @@ Para cada item informe:
   return [];
 }
 
-import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './lib/nominatimCache.js';
+import { nominatimCacheGet, nominatimCacheSet, nominatimRateLimited } from './_lib/nominatimCache.js';
 
 async function resolveDestinationRegion(
   lat: number,
@@ -595,6 +647,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   const paisParam = getParam(req, 'pais');
   const estadoParam = getParam(req, 'estado');
   const prefParam = getParam(req, 'pref')?.trim() ?? '';
+  const mesParam = getParam(req, 'mes')?.trim() ?? '';
   const diasParam = Math.min(30, Math.max(1, Math.round(Number(getParam(req, 'dias') || 1))));
   const radiusParam = Number(getParam(req, 'radius') || 10000);
   const radiusM = Math.min(14000, Math.max(4000, Number.isFinite(radiusParam) ? radiusParam : 10000));
@@ -615,7 +668,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
     // Busca Overpass inicial e lista de ícones do Gemini em paralelo para ganhar tempo
     const [initialElements, seeds] = await Promise.all([
       fetchOverpass(buildOverpassQuery(lat, lng, radiusM)),
-      cidade ? fetchIconicSeeds(cidade, diasParam) : Promise.resolve([]),
+      cidade ? fetchIconicSeeds(cidade, diasParam, prefParam, mesParam) : Promise.resolve([]),
     ]);
     logOverpassLimits(initialElements);
 
@@ -677,9 +730,11 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
         continue;
       }
       if (seenNames.has(norm)) continue;
-      // Evita duplicata com ícone muito próximo, preservando opening_hours/endereço/país do elemento OSM
+      // Evita duplicata com ícone muito próximo (150m), preservando opening_hours/endereço/país do elemento OSM
       const dupIcon = mergedIcones.find(
-        (ic) => haversineM(ic.lat, ic.lng, elLat, elLng) < 85 && (norm.includes(normalizeName(ic.nome)) || normalizeName(ic.nome).includes(norm)),
+        (ic) =>
+          haversineM(ic.lat, ic.lng, elLat, elLng) < 150 &&
+          (norm.includes(normalizeName(ic.nome)) || normalizeName(ic.nome).includes(norm)),
       );
       if (dupIcon) {
         mergeOverpassTagsIntoIcon(dupIcon, tags, evalHoursReference, destinoPais, destinoEstado);
@@ -699,7 +754,17 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
         (tags.website ? 2 : 0) +
         (tags.opening_hours ? 2 : 0) +
         (tags.cuisine ? 1 : 0) +
-        (tags.tourism === 'museum' || tags.leisure === 'park' || tags.tourism === 'viewpoint' || tags.amenity === 'marketplace' ? 2 : 0);
+        (tags.leisure === 'stadium' || tags.building === 'stadium' ? 5 : 0) +
+        (tags.amenity === 'library' && (tags.wikipedia || tags.wikidata) ? 4 : 0) +
+        (tags.tourism === 'museum' ||
+        tags.leisure === 'park' ||
+        tags.leisure === 'garden' ||
+        tags.tourism === 'viewpoint' ||
+        tags.amenity === 'marketplace' ||
+        tags.amenity === 'theatre' ||
+        tags.amenity === 'arts_centre'
+          ? 2
+          : 0);
 
       const potencialJoia =
         !temWiki &&
@@ -707,6 +772,9 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
           Boolean(tags.opening_hours) ||
           tags.tourism === 'gallery' ||
           tags.tourism === 'viewpoint' ||
+          tags.amenity === 'library' ||
+          tags.leisure === 'park' ||
+          tags.leisure === 'garden' ||
           tags.amenity === 'cafe' ||
           tags.amenity === 'bakery');
 
@@ -737,26 +805,22 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
     atracoesOsm.sort((a, b) => scorePoi(b, activeLat, activeLng, prefParam) - scorePoi(a, activeLat, activeLng, prefParam));
     gastronomiaOsm.sort((a, b) => scorePoi(b, activeLat, activeLng, prefParam) - scorePoi(a, activeLat, activeLng, prefParam));
 
-    const maxAtrOsm = diasParam >= 8 ? 30 : diasParam >= 4 ? 22 : 14;
-    const maxGasOsm = diasParam >= 8 ? 26 : diasParam >= 4 ? 18 : 12;
+    const pois = selecionarPoolBalanceado({
+      icones: mergedIcones,
+      atracoesOsm,
+      gastronomiaOsm,
+      dias: diasParam,
+      maxTotal: 108,
+    });
 
-    const joiasAtr =
-      diasParam >= 3
-        ? atracoesOsm.filter((p) => p.potencialJoia).slice(0, diasParam >= 8 ? 10 : 6)
-        : [];
-    const iconesOsmAtr = atracoesOsm
-      .filter((p) => !joiasAtr.some((j) => j.id === p.id))
-      .slice(0, Math.max(4, maxAtrOsm - joiasAtr.length));
-
-    const joiasGas =
-      diasParam >= 3
-        ? gastronomiaOsm.filter((p) => p.potencialJoia).slice(0, diasParam >= 8 ? 6 : 4)
-        : [];
-    const topGas = gastronomiaOsm
-      .filter((p) => !joiasGas.some((j) => j.id === p.id))
-      .slice(0, Math.max(4, maxGasOsm - joiasGas.length));
-
-    const pois = [...mergedIcones, ...iconesOsmAtr, ...joiasAtr, ...topGas, ...joiasGas].slice(0, 76);
+    const bucketCounts: Record<string, number> = {};
+    for (const p of pois) {
+      const k = p.grupo === 'gastronomia' ? 'gastronomia' : classificarBucketAtracao(p);
+      bucketCounts[k] = (bucketCounts[k] ?? 0) + 1;
+    }
+    console.info(
+      `[pois] ${cidade || 'coord'} (${diasParam}d): total=${pois.length}, icones=${mergedIcones.length}, buckets=${JSON.stringify(bucketCounts)}`,
+    );
 
     return res.status(200).json({
       pois,

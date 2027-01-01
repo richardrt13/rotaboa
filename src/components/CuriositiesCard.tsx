@@ -16,6 +16,8 @@ function formatarCronometro(seg: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+const CURIOSITY_INTERVAL_MS = 10500;
+
 export function CuriositiesCard({
   cidade,
   etapaTexto,
@@ -24,23 +26,24 @@ export function CuriositiesCard({
   carregandoCuriosidades,
 }: CuriositiesCardProps) {
   const [indice, setIndice] = useState(0);
+  const [pausado, setPausado] = useState(false);
 
   useEffect(() => {
     setIndice(0);
   }, [curiosidades.length]);
 
   useEffect(() => {
-    if (curiosidades.length <= 1) return;
+    if (curiosidades.length <= 1 || pausado) return;
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduced) return;
 
-    const timer = window.setInterval(() => {
+    const timer = window.setTimeout(() => {
       setIndice((prev) => (prev + 1) % curiosidades.length);
-    }, 6500);
-    return () => window.clearInterval(timer);
-  }, [curiosidades.length]);
+    }, CURIOSITY_INTERVAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [indice, curiosidades.length, pausado]);
 
   const atual = curiosidades[indice];
 
@@ -52,6 +55,8 @@ export function CuriositiesCard({
       <GlassCard
         surface="frosted"
         tintAmount={0.28}
+        onMouseEnter={() => setPausado(true)}
+        onMouseLeave={() => setPausado(false)}
         className="rb-panel-surface rb-glass-sheen pointer-events-auto w-full rounded-[26px] px-5 py-4 text-zinc-900 bg-white/55"
       >
         <div className="flex items-baseline justify-between gap-3">

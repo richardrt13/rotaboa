@@ -1,9 +1,46 @@
+import tzlookup from '@photostructure/tz-lookup';
 import type { DiaPlanejado } from '@/types';
 
 const DIA_CHEIO_INICIO_MIN = 9 * 60 + 30; // 09:30
 const DIA_CHEIO_FIM_MIN = 20 * 60 + 30; // 20:30
+const DIA_EVENTO_NOITE_FIM_MIN = 23 * 60 + 30; // 23:30 (jogos NBA/NHL/shows)
 const MARGEM_POS_CHEGADA_MIN = 30;
 const MARGEM_ANTES_PARTIDA_MIN = 45;
+
+export function todayInTimeZone(now: Date = new Date(), timeZone?: string): string {
+  if (timeZone?.trim()) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: timeZone.trim(),
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(now);
+      const y = parts.find((p) => p.type === 'year')?.value;
+      const m = parts.find((p) => p.type === 'month')?.value;
+      const d = parts.find((p) => p.type === 'day')?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch {
+      // fallback abaixo
+    }
+  }
+  return toDateInputValue(now);
+}
+
+export function resolveDestinationMinDate(
+  coords?: { lat: number; lng: number } | null,
+  now: Date = new Date(),
+): string {
+  if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
+    try {
+      const tz = tzlookup(coords.lat, coords.lng);
+      if (tz) return todayInTimeZone(now, tz);
+    } catch {
+      // fallback abaixo
+    }
+  }
+  return todayInTimeZone(now);
+}
 
 export function parseTimeMin(raw: string, fallbackMin: number): number {
   const [h, m] = raw.split(':').map(Number);
@@ -58,16 +95,40 @@ function formatDayLabel(date: Date): string {
   return raw.replace(/\./g, '').replace(/^./, (c) => c.toUpperCase());
 }
 
+export interface BuildTripDaysOptions {
+  /** Data mínima permitida (YYYY-MM-DD), normalmente "hoje" no fuso do destino. */
+  minDateISO?: string;
+  /** Datas (YYYY-MM-DD) que possuem evento noturno fixo (ex.: jogo NBA/NHL) e podem ir até 23:30. */
+  estenderNoiteParaDatas?: ReadonlySet<string>;
+}
+
 export function buildTripDays(
   dataChegada: string,
   horaChegada: string,
   dataPartida: string,
   horaPartida: string,
+  options?: BuildTripDaysOptions,
 ): { dias: DiaPlanejado[]; erro?: string } {
   const startDate = parseLocalDate(dataChegada);
   const endDate = parseLocalDate(dataPartida);
   if (!startDate || !endDate) {
     return { dias: [], erro: 'Informe datas válidas de chegada e partida.' };
+  }
+
+  const minDateISO = options?.minDateISO;
+  if (minDateISO) {
+    const minDate = parseLocalDate(minDateISO);
+    if (minDate) {
+      const minMs = new Date(minDate.getFullYear(), minDate.getMonth(), minDate.getDate()).getTime();
+      const arrivalDayMs = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate()).getTime();
+      const departureDayMs = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate()).getTime();
+      if (arrivalDayMs < minMs || departureDayMs < minMs) {
+        return {
+          dias: [],
+          erro: 'Não é possível planejar datas no passado. Escolha a partir de hoje no destino.',
+        };
+      }
+    }
   }
 
   const startMs = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate()).getTime();
@@ -101,6 +162,9 @@ export function buildTripDays(
     let inicioMin: number;
     let fimMin: number;
 
+    const estenderNoite = Boolean(options?.estenderNoiteParaDatas?.has(dataIso));
+    const fimPadraoDia = estenderNoite ? DIA_EVENTO_NOITE_FIM_MIN : DIA_CHEIO_FIM_MIN;
+
     if (totalDias === 1) {
       tipoDia = 'unico';
       inicioMin = Math.min(21 * 60, arrivalMin + MARGEM_POS_CHEGADA_MIN);
@@ -109,8 +173,8 @@ export function buildTripDays(
     } else if (i === 0) {
       tipoDia = 'chegada';
       inicioMin = Math.min(22 * 60, arrivalMin + MARGEM_POS_CHEGADA_MIN);
-      fimMin = Math.max(DIA_CHEIO_FIM_MIN, inicioMin + 90);
-      fimMin = Math.min(22 * 60 + 30, fimMin);
+      fimMin = Math.max(fimPadraoDia, inicioMin + 90);
+      fimMin = Math.min(estenderNoite ? DIA_EVENTO_NOITE_FIM_MIN : 22 * 60 + 30, fimMin);
     } else if (i === totalDias - 1) {
       tipoDia = 'partida';
       inicioMin = DIA_CHEIO_INICIO_MIN;
@@ -118,7 +182,7 @@ export function buildTripDays(
     } else {
       tipoDia = 'cheio';
       inicioMin = DIA_CHEIO_INICIO_MIN;
-      fimMin = DIA_CHEIO_FIM_MIN;
+      fimMin = fimPadraoDia;
     }
 
     const orcamentoMin = Math.max(0, fimMin - inicioMin);
@@ -127,6 +191,7 @@ export function buildTripDays(
       continue;
     }
 
+    const maxOrcamento = estenderNoite ? 840 : 660;
     dias.push({
       numero: dias.length + 1,
       data: dataIso,
@@ -134,7 +199,7 @@ export function buildTripDays(
       tipoDia,
       horaInicio: formatTimeMin(inicioMin),
       horaFim: formatTimeMin(fimMin),
-      orcamentoMin: Math.min(660, Math.max(75, orcamentoMin)),
+      orcamentoMin: Math.min(maxOrcamento, Math.max(75, orcamentoMin)),
     });
   }
 
