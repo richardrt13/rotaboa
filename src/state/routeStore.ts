@@ -990,7 +990,10 @@ export const useRouteStore = create<RouteState>()(
             eventsPromise,
           ]);
           if (!poiRes.ok) {
-            let errMsg = 'Não foi possível consultar os lugares desta região.';
+            let errMsg =
+              poiRes.status === 504
+                ? 'A busca de lugares desta região demorou demais. Tente novamente agora.'
+                : 'Não foi possível consultar os lugares desta região.';
             try {
               const errBody = (await poiRes.json()) as { error?: string };
               if (errBody?.error) errMsg = errBody.error;

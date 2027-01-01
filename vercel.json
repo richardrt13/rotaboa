@@ -8,7 +8,7 @@
       "maxDuration": 120
     },
     "api/pois.ts": {
-      "maxDuration": 45
+      "maxDuration": 60
     }
   },
   "rewrites": [

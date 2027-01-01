@@ -268,11 +268,14 @@ function logOverpassLimits(elements: OverpassElement[]): void {
   }
 }
 
-async function fetchOverpass(query: string): Promise<OverpassElement[]> {
+async function fetchOverpass(query: string, timeoutMs = 12000, deadlineMs?: number): Promise<OverpassElement[]> {
   for (const endpoint of OVERPASS_ENDPOINTS) {
+    const remaining = deadlineMs ? deadlineMs - Date.now() : timeoutMs;
+    if (remaining < 3500) break;
+    const perTryTimeout = Math.min(timeoutMs, remaining - 500);
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 28000);
+      const timer = setTimeout(() => controller.abort(), perTryTimeout);
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -565,21 +568,24 @@ async function resolveIconicPois(
   elements: OverpassElement[],
   destinoPais?: string,
   destinoEstado?: string,
+  geocodeDeadlineMs?: number,
 ): Promise<PoiResult[]> {
   if (seeds.length === 0) return [];
 
   const results: PoiResult[] = [];
   const notFound: string[] = [];
+  const MAX_UNCACHED_NOMINATIM = 10;
+  let uncachedCalls = 0;
 
-  // 1) Primeiro tenta casar com o resultado do Overpass pelo nome (sem gastar requisicao Nominatim)
+  // 1) Primeiro tenta casar todos com o Overpass pelo nome ou pelo cache do Nominatim (0 ms de rede)
+  const pendingNominatim: IconicSeed[] = [];
+
   for (const seed of seeds) {
     const match = matchIconWithOverpass(seed, elements, centerLat, centerLng);
     if (match) {
       const lat = match.lat;
       const lng = match.lng;
-      if (haversineM(centerLat, centerLng, lat, lng) > ICON_MAX_DISTANCE_M) {
-        // Descarte o match distante e tente o geocodificador abaixo.
-      } else {
+      if (haversineM(centerLat, centerLng, lat, lng) <= ICON_MAX_DISTANCE_M) {
         const grupo: 'atracao' | 'gastronomia' = seed.grupo === 'gastronomia' ? 'gastronomia' : 'atracao';
         const pais = normalizeCountryCode(match.pais) ?? destinoPais;
         const estado = match.estado?.trim() || destinoEstado || '';
@@ -609,7 +615,28 @@ async function resolveIconicPois(
       }
     }
 
-    // 2) Nao achou no Overpass: geocodifica via Nominatim (com cache e rate limit)
+    const cacheKey = `v4|${normalizeName(seed.nome)}|${normalizeName(cidade)}`;
+    if (nominatimCacheGet(cacheKey)) {
+      const geo = await geocodeNominatim(seed, cidade, centerLat, centerLng, destinoPais, destinoEstado);
+      if (geo) results.push(geo);
+      else notFound.push(seed.nome);
+      continue;
+    }
+
+    pendingNominatim.push(seed);
+  }
+
+  // 2) Geocodifica via Nominatim apenas os que faltarem, respeitando orçamento de tempo para nunca dar 504 na Vercel
+  for (const seed of pendingNominatim) {
+    if (uncachedCalls >= MAX_UNCACHED_NOMINATIM) {
+      notFound.push(seed.nome);
+      continue;
+    }
+    if (geocodeDeadlineMs && Date.now() >= geocodeDeadlineMs) {
+      notFound.push(seed.nome);
+      continue;
+    }
+    uncachedCalls += 1;
     const geo = await geocodeNominatim(seed, cidade, centerLat, centerLng, destinoPais, destinoEstado);
     if (geo) {
       results.push(geo);
@@ -660,34 +687,49 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
   }
 
   try {
-    // Resolve país/região reais do destino (query params ou /reverse em cache no Nominatim)
-    const destino = await resolveDestinationRegion(lat, lng, paisParam, estadoParam);
-    const destinoPais = destino.pais;
-    const destinoEstado = destino.estado ?? '';
+    const startedAt = Date.now();
+    const hardDeadlineMs = startedAt + 34000;
+    const geocodeDeadlineMs = startedAt + 24000;
 
-    // Busca Overpass inicial e lista de ícones do Gemini em paralelo para ganhar tempo
-    const [initialElements, seeds] = await Promise.all([
-      fetchOverpass(buildOverpassQuery(lat, lng, radiusM)),
+    // Resolve país/região reais do destino, Overpass inicial e lista de ícones do Gemini em paralelo
+    const [destino, initialElements, seeds] = await Promise.all([
+      resolveDestinationRegion(lat, lng, paisParam, estadoParam),
+      fetchOverpass(buildOverpassQuery(lat, lng, radiusM), 12000, startedAt + 20000),
       cidade ? fetchIconicSeeds(cidade, diasParam, prefParam, mesParam) : Promise.resolve([]),
     ]);
+    const destinoPais = destino.pais;
+    const destinoEstado = destino.estado ?? '';
     logOverpassLimits(initialElements);
 
-    // Âncoras icônicas: casa com Overpass pelo nome; geocodifica só o que faltar (Nominatim com cache + 1 req/s)
+    // Âncoras icônicas: casa com Overpass e cache primeiro; geocodifica no Nominatim dentro do orçamento de tempo
     const icones = cidade
-      ? await resolveIconicPois(cidade, lat, lng, seeds, initialElements, destinoPais, destinoEstado)
+      ? await resolveIconicPois(
+          cidade,
+          lat,
+          lng,
+          seeds,
+          initialElements,
+          destinoPais,
+          destinoEstado,
+          geocodeDeadlineMs,
+        )
       : [];
 
     // Se o centro recebido (ex.: centroide municipal do Pelias) estiver longe do eixo real dos ícones,
-    // refaz o Overpass centrado na mediana dos ícones turísticos encontrados.
+    // refaz o Overpass centrado na mediana dos ícones turísticos encontrados (se ainda houver orçamento de tempo).
     const recenter = shouldRecenterOverpass({ lat, lng }, icones);
     let activeLat = lat;
     let activeLng = lng;
     let elements = initialElements;
-    if (recenter) {
+    if (recenter && Date.now() < hardDeadlineMs - 6000) {
       console.info(
         `[pois] recentrando Overpass para centro turístico (${recenter.lat.toFixed(4)}, ${recenter.lng.toFixed(4)}), deslocamento de ${(recenter.shiftM / 1000).toFixed(1)} km`,
       );
-      const recenteredElements = await fetchOverpass(buildOverpassQuery(recenter.lat, recenter.lng, radiusM));
+      const recenteredElements = await fetchOverpass(
+        buildOverpassQuery(recenter.lat, recenter.lng, radiusM),
+        10000,
+        hardDeadlineMs,
+      );
       if (recenteredElements.length > 0) {
         logOverpassLimits(recenteredElements);
         elements = recenteredElements;

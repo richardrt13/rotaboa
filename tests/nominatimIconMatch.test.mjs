@@ -92,3 +92,32 @@ test('accepts cultural neighbourhood/district icons like Distillery District and
   );
   assert.equal(result?.place_id, 30);
 });
+
+test('rejects bicycle_rental stations sharing a landmark name like Château Frontenac', () => {
+  const candidates = [
+    {
+      place_id: 40,
+      lat: '46.8113',
+      lon: '-71.2050',
+      name: 'Château Frontenac',
+      category: 'amenity',
+      type: 'bicycle_rental',
+      address: { city: 'Québec', state: 'Québec', country_code: 'ca' },
+    },
+    {
+      place_id: 41,
+      lat: '46.8121',
+      lon: '-71.2053',
+      name: 'Fairmont Le Château Frontenac',
+      category: 'tourism',
+      type: 'hotel',
+      address: { city: 'Québec', state: 'Québec', country_code: 'ca' },
+    },
+  ];
+  const result = pickBestNominatimIconCandidate(
+    candidates,
+    { nome: 'Château Frontenac', categoria: 'Marco histórico', grupo: 'atracao' },
+    'Québec',
+  );
+  assert.equal(result?.place_id, 41);
+});
